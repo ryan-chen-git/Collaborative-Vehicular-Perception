@@ -1,0 +1,29 @@
+/**
+ * Encode CvpTrajectoryPacket into the shared little-endian wire format.
+ * Future Signer reactor inserts after this reactor.
+ */
+preamble {=
+  #include <stdio.h>
+  #include <string.h>
+  #include "packet.h"
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+reactor PacketEncoder {
+  input packet: CvpTrajectoryPacket
+  output wire: CvpWireBuffer
+
+  reaction(packet) -> wire {=
+    CvpWireBuffer buf;
+    memset(&buf, 0, sizeof(buf));
+    size_t n = 0;
+    CvpPacketStatus st =
+        cvp_packet_encode(&packet->value, buf.data, sizeof(buf.data), &n);
+    if (st != CVP_OK) {
+      printf("[PacketEncoder] encode failed status=%d\n", (int)st);
+      return;
+    }
+    buf.len = (uint16_t)n;
+    lf_set(wire, buf);
+  =}
+}

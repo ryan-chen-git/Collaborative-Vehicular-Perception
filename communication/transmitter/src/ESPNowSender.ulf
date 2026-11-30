@@ -1,0 +1,61 @@
+/**
+ * Initialize ESP-NOW and transmit serialized packets.
+ * Successful esp_now_send is not proof of reception.
+ */
+preamble {=
+  #include <stdio.h>
+  #include <inttypes.h>
+  #include "packet.h"
+  #include "espnow_transport.h"
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+reactor ESPNowSender {
+  input wire: CvpWireBuffer
+  state ready: bool = false
+  state tx_ok: uint32_t = 0
+  state tx_fail: uint32_t = 0
+
+  reaction(startup) {=
+    if (cvp_espnow_init(CVP_ESPNOW_CHANNEL) != 0) {
+      printf("[ESPNowSender] init failed\n");
+      return;
+    }
+    if (cvp_espnow_add_broadcast_peer() != 0) {
+      printf("[ESPNowSender] broadcast peer failed\n");
+      return;
+    }
+    self->ready = true;
+    printf("[ESPNowSender] ready channel=%u\n", (unsigned)CVP_ESPNOW_CHANNEL);
+  =}
+
+  reaction(wire) {=
+    if (!self->ready) {
+      printf("[ESPNowSender] drop: not ready\n");
+      self->tx_fail++;
+      return;
+    }
+    if (wire->value.len == 0 || wire->value.len > CVP_MAX_PACKET_SIZE) {
+      printf("[ESPNowSender] drop: bad len=%u\n", (unsigned)wire->value.len);
+      self->tx_fail++;
+      return;
+    }
+
+    uint32_t seq = 0;
+    if (wire->value.len >= 8) {
+      seq = (uint32_t)wire->value.data[4] | ((uint32_t)wire->value.data[5] << 8) |
+            ((uint32_t)wire->value.data[6] << 16) | ((uint32_t)wire->value.data[7] << 24);
+    }
+
+    int rc = cvp_espnow_send_broadcast(wire->value.data, wire->value.len);
+    if (rc == 0) {
+      self->tx_ok++;
+      printf("[ESPNowSender] sent seq=%" PRIu32 " len=%u ok=%" PRIu32 "\n", seq,
+             (unsigned)wire->value.len, self->tx_ok);
+    } else {
+      self->tx_fail++;
+      printf("[ESPNowSender] send fail seq=%" PRIu32 " rc=%d fail=%" PRIu32 "\n", seq, rc,
+             self->tx_fail);
+    }
+  =}
+}

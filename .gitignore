@@ -1,2 +1,17 @@
 **/build/
 **/sdkconfig.old
+**/sdkconfig
+**/src-gen/
+**/.cache/
+*.o
+*.elf
+*.bin
+*.map
+communication/tests/test_packet
+# Local crypto material (future Ed25519)
+**/*.pem
+**/*.key
+**/private_keys/
+graphify-out/
+.vscode/
+.idea/

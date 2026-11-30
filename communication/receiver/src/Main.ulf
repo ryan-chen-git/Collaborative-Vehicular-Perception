@@ -1,0 +1,23 @@
+/**
+ * Receiver: ESPNowReceiver -> PacketDecoder -> TrajectoryOutput
+ * Future: insert Verifier between ESPNowReceiver and PacketDecoder.
+ */
+import ESPNowReceiver from "ESPNowReceiver.ulf"
+import PacketDecoder from "PacketDecoder.ulf"
+import TrajectoryOutput from "TrajectoryOutput.ulf"
+
+preamble {=
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+@platform("esp-idf")
+@keepalive(true)
+main reactor {
+  rx = new ESPNowReceiver()
+  decoder = new PacketDecoder()
+  out = new TrajectoryOutput()
+
+  rx.frame -> decoder.frame
+  decoder.packet -> out.packet
+  decoder.reject -> out.reject
+}

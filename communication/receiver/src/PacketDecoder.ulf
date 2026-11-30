@@ -1,0 +1,54 @@
+/**
+ * Validate and decode wire frames. Future Verifier inserts before this reactor.
+ */
+preamble {=
+  #include <stdio.h>
+  #include <string.h>
+  #include <inttypes.h>
+  #include "packet.h"
+  #include "espnow_transport.h"
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+reactor PacketDecoder {
+  input frame: CvpEspNowFrame
+  output packet: CvpTrajectoryPacket
+  output reject: bool
+
+  state tracker: CvpSeqTracker
+  state malformed: uint32_t = 0
+
+  reaction(startup) {=
+    memset(&self->tracker, 0, sizeof(self->tracker));
+  =}
+
+  reaction(frame) -> packet, reject {=
+    CvpTrajectoryPacket pkt;
+    CvpPacketStatus st = cvp_packet_decode(frame->value.data, frame->value.len, &pkt);
+    if (st != CVP_OK) {
+      self->malformed++;
+      printf("[PacketDecoder] reject status=%d len=%u malformed=%" PRIu32 "\n", (int)st,
+             (unsigned)frame->value.len, self->malformed);
+      lf_set(reject, true);
+      return;
+    }
+
+    CvpSeqStatus seq_st =
+        cvp_seq_tracker_update(&self->tracker, pkt.sender_id, pkt.sequence);
+    if (seq_st == CVP_SEQ_DUPLICATE || seq_st == CVP_SEQ_OUT_OF_ORDER) {
+      printf("[PacketDecoder] seq issue status=%d seq=%" PRIu32 " sender=%u\n", (int)seq_st,
+             pkt.sequence, (unsigned)pkt.sender_id);
+      lf_set(reject, true);
+      return;
+    }
+    if (seq_st == CVP_SEQ_GAP) {
+      printf("[PacketDecoder] sequence gap -> %" PRIu32 " (gaps=%" PRIu32 ")\n", pkt.sequence,
+             self->tracker.gap_count);
+    } else if (seq_st == CVP_SEQ_RESET) {
+      /* Future: pair with sender epoch / key rotation after restart. */
+      printf("[PacketDecoder] sender restart/reset seq=%" PRIu32 "\n", pkt.sequence);
+    }
+
+    lf_set(packet, pkt);
+  =}
+}

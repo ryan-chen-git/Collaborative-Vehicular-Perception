@@ -1,0 +1,22 @@
+/**
+ * Transmitter: TrajectorySource -> PacketEncoder -> ESPNowSender
+ * Future: insert Signer between PacketEncoder and ESPNowSender.
+ */
+import TrajectorySource from "TrajectorySource.ulf"
+import PacketEncoder from "PacketEncoder.ulf"
+import ESPNowSender from "ESPNowSender.ulf"
+
+preamble {=
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+@platform("esp-idf")
+@keepalive(true)
+main reactor {
+  source = new TrajectorySource()
+  encoder = new PacketEncoder()
+  sender = new ESPNowSender()
+
+  source.packet -> encoder.packet
+  encoder.wire -> sender.wire
+}

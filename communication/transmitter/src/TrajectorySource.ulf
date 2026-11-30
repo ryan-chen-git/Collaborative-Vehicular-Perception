@@ -1,0 +1,75 @@
+/**
+ * Simulated pedestrian trajectories compatible with TrajectoryTest PedestrianData.
+ * Replaceable later with a Raspberry Pi UART input reactor.
+ */
+preamble {=
+  #include <stdlib.h>
+  #include "packet.h"
+  #include "espnow_transport.h"
+  #include "reactor-uc/reactor-uc.h"
+
+  #define CVP_RADAR_DT 0.1f
+  #define CVP_TX_SENDER_ID 1
+  #define CVP_TX_PEDESTRIAN_ID 1
+
+  static float cvp_rand_range(float min_v, float max_v) {
+    return min_v + (max_v - min_v) * ((float)rand() / (float)RAND_MAX);
+  }
+=}
+
+reactor TrajectorySource {
+  timer tick(0, 100 msec)
+  output packet: CvpTrajectoryPacket
+
+  state person: CvpPedestrianData
+  state sequence: uint32_t = 0
+  state ticks: int = 0
+  state started: bool = false
+
+  reaction(startup) {=
+    self->person.position.x = 2.54f;
+    self->person.position.y = cvp_rand_range(-0.4f, -0.15f);
+    self->person.velocity.x = 0.0f;
+    self->person.velocity.y = cvp_rand_range(0.05f, 0.2f);
+    self->person.acceleration.x = 0.0f;
+    self->person.acceleration.y = cvp_rand_range(-0.1f, 0.1f);
+    self->started = true;
+  =}
+
+  reaction(tick) -> packet {=
+    if (!self->started) {
+      return;
+    }
+
+    self->person.position.x +=
+        self->person.velocity.x * CVP_RADAR_DT +
+        0.5f * self->person.acceleration.x * CVP_RADAR_DT * CVP_RADAR_DT;
+    self->person.position.y +=
+        self->person.velocity.y * CVP_RADAR_DT +
+        0.5f * self->person.acceleration.y * CVP_RADAR_DT * CVP_RADAR_DT;
+    self->person.velocity.x += self->person.acceleration.x * CVP_RADAR_DT;
+    self->person.velocity.y += self->person.acceleration.y * CVP_RADAR_DT;
+
+    if (self->ticks < 5) {
+      self->ticks++;
+    }
+    if (self->ticks >= 5 && cvp_rand_range(0.0f, 1.0f) < 0.5f) {
+      self->person.acceleration.y = cvp_rand_range(-0.1f, 0.1f);
+      self->ticks = 0;
+    } else {
+      self->person.acceleration.y = 0.0f;
+    }
+
+    self->sequence++;
+
+    CvpTrajectoryPacket pkt;
+    pkt.protocol_version = CVP_PROTOCOL_VERSION;
+    pkt.sender_id = CVP_TX_SENDER_ID;
+    pkt.flags = 0;
+    pkt.sequence = self->sequence;
+    pkt.timestamp_ms = cvp_espnow_time_ms();
+    pkt.pedestrian_id = CVP_TX_PEDESTRIAN_ID;
+    pkt.pedestrian = self->person;
+    lf_set(packet, pkt);
+  =}
+}

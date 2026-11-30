@@ -1,0 +1,50 @@
+/**
+ * ESP-NOW receive reactor.
+ * Wi-Fi callback only copies into a FreeRTOS queue and schedules a physical
+ * action; this reaction drains the queue and emits frames into the LF network.
+ */
+preamble {=
+  #include <stdio.h>
+  #include <string.h>
+  #include "packet.h"
+  #include "espnow_transport.h"
+  #include "reactor-uc/reactor-uc.h"
+
+  static Action *g_packet_ready = NULL;
+
+  static void cvp_rx_notify(void *ctx) {
+    (void)ctx;
+    if (g_packet_ready != NULL) {
+      g_packet_ready->schedule(g_packet_ready, 0, NULL);
+    }
+  }
+=}
+
+reactor ESPNowReceiver {
+  @max_pending_events(8)
+  physical action packet_ready
+  output frame: CvpEspNowFrame
+  state ready: bool = false
+
+  reaction(startup) -> packet_ready {=
+    if (cvp_espnow_init(CVP_ESPNOW_CHANNEL) != 0) {
+      printf("[ESPNowReceiver] init failed\n");
+      return;
+    }
+    g_packet_ready = (Action *)packet_ready;
+    if (cvp_espnow_start_receiver(cvp_rx_notify, NULL) != 0) {
+      printf("[ESPNowReceiver] start_receiver failed\n");
+      return;
+    }
+    self->ready = true;
+    printf("[ESPNowReceiver] ready channel=%u\n", (unsigned)CVP_ESPNOW_CHANNEL);
+  =}
+
+  reaction(packet_ready) -> frame {=
+    CvpEspNowFrame f;
+    if (!cvp_espnow_rx_pop(&f)) {
+      return;
+    }
+    lf_set(frame, f);
+  =}
+}
