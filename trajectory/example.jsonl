@@ -1,0 +1,4 @@
+{"type":"observation","now_ms":1000,"observed_ms":1000,"pedestrian_id":1,"x":2.54,"y":-0.25,"vx":0,"vy":0.12}
+{"type":"tick","now_ms":1100}
+{"type":"observation","now_ms":1120,"observed_ms":1100,"pedestrian_id":1,"x":2.54,"y":-0.238,"vx":0,"vy":0.12}
+{"type":"tick","now_ms":1401}
