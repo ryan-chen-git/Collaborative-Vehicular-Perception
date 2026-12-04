@@ -1,0 +1,43 @@
+notes ###########
+
+trajectory.py estimates where a pedestrian will be in 1, 2, and 3 seconds
+if they keep walking at the same speed and direction. On the track, x runs
+along the tape the Pololu follows. A pedestrian crosses that line at y = 0.
+The Pololu uses its wheel encoders to figure out when it will get to the
+same spot. That's where the stop decision happens.
+
+The example ran in VS Code and all six tests passed.
+From repo root:
+  py trajectory/trajectory.py --track-frame trajectory/example.jsonl
+  py -m unittest discover -s trajectory -p "test_trajectory.py" -v
+
+In example.jsonl the person starts at y = -0.25 m and walks toward the tape at 0.12 m/s. That
+puts them on the tape about 2.1 seconds later. The last line of output has
+an empty track list because the update timed out. Lost track of the
+person at that point. They could still be in the lane.
+
+Ran: py trajectory/check_project.py
+output:
+  crossing together -> conflict
+  already clear on arrival -> clear
+  waiting at curb -> clear
+All three cases passed, confirming that the Pololu’s crossing code correctly interpreted
+the predictor’s output in these tests :)
+
+
+Still to do:
+
+- Get a short recording from the IWR6843ISK. Have someone walk toward the
+  tape from a measured spot. Check which radar fields give us position and
+  velocity, and make sure y actually moves toward zero on that walk.
+- Feed that track into the Pi script. The ESP32 packet already has room for
+  position, velocity, and acceleration. Use zero acceleration for this first
+  version. The UART links still need to carry those values from the Pi to
+  the transmitter and from the receiver to the Pololu.
+- Try three runs on the track: wait at the curb, cross before the robot
+  arrives, and cross as it approaches. Record when the person reaches the
+  tape and when the robot slows or stops. Also interrupt the updates and
+  check what the robot does. The 300 ms timeout is only on the Pi so far.
+- Keep those recordings for the MARS comparison. A useful case is someone
+  walking along the curb and then turning to cross. The current predictor
+  keeps projecting them along the curb until their measured velocity changes.
