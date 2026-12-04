@@ -1,38 +1,43 @@
 /**
- * Print decoded trajectories and reception stats.
- * Interface point for future UART forwarding to the Pololu 3pi+ 2040.
- * Preserves PedestrianData fields expected by TrajectoryTest / driving logic.
+ * Print decoded trajectories with structured CVP TRAJ logs for HW validation.
  */
 preamble {=
   #include <stdio.h>
   #include <inttypes.h>
   #include "packet.h"
+  #include "crypto_metrics.h"
+  #include "espnow_transport.h"
+  #include "cvp_log.h"
   #include "reactor-uc/reactor-uc.h"
 =}
 
 reactor TrajectoryOutput {
   input packet: CvpTrajectoryPacket
   input reject: bool
+  input auth_reject: bool
 
   state received_ok: uint32_t = 0
   state rejected: uint32_t = 0
+  state auth_rejected: uint32_t = 0
 
   reaction(reject) {=
     if (reject->value) {
       self->rejected++;
+      printf("CVP side=RX event=DECODE result=REJECT reason=decode_or_field "
+             "decode_rej=%" PRIu32 "\n",
+             self->rejected);
+    }
+  =}
+
+  reaction(auth_reject) {=
+    if (auth_reject->value) {
+      self->auth_rejected++;
     }
   =}
 
   reaction(packet) {=
     self->received_ok++;
     const CvpTrajectoryPacket *p = &packet->value;
-    printf("[TrajectoryOutput] ok=%" PRIu32 " rej=%" PRIu32
-           " seq=%" PRIu32 " sender=%u ped=%u t_ms=%" PRIu64
-           " pos=(%.3f,%.3f) vel=(%.3f,%.3f) acc=(%.3f,%.3f)\n",
-           self->received_ok, self->rejected, p->sequence, (unsigned)p->sender_id,
-           (unsigned)p->pedestrian_id, p->timestamp_ms, p->pedestrian.position.x,
-           p->pedestrian.position.y, p->pedestrian.velocity.x, p->pedestrian.velocity.y,
-           p->pedestrian.acceleration.x, p->pedestrian.acceleration.y);
-    /* UART hook: serialize PedestrianData + seq/timestamp for Pololu later. */
+    cvp_log_rx_traj(p, cvp_espnow_rx_overflow_count());
   =}
 }

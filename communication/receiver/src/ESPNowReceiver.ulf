@@ -2,6 +2,13 @@
  * ESP-NOW receive reactor.
  * Wi-Fi callback only copies into a FreeRTOS queue and schedules a physical
  * action; this reaction drains the queue and emits frames into the LF network.
+ *
+ * Capacity notes (queue len == @max_pending_events == 8):
+ *   - Queue full  → frame dropped (cvp_espnow_rx_overflow_count).
+ *   - Pending-event buffer full → schedule may fail while a frame is already
+ *     queued; without a follow-up schedule that frame can sit unprocessed.
+ *   Mitigation: after each pop, if more frames remain, reschedule packet_ready
+ *   so a single successful notify can chain-drain the queue.
  */
 preamble {=
   #include <stdio.h>
@@ -15,7 +22,14 @@ preamble {=
   static void cvp_rx_notify(void *ctx) {
     (void)ctx;
     if (g_packet_ready != NULL) {
-      g_packet_ready->schedule(g_packet_ready, 0, NULL);
+      lf_ret_t rc = g_packet_ready->schedule(g_packet_ready, 0, NULL);
+      if (rc != LF_OK) {
+        /* Frame remains in the FreeRTOS queue; a later successful schedule
+         * or the drain-reschedule path below must pick it up. */
+        printf("[ESPNowReceiver] schedule failed rc=%d waiting=%u overflow=%u\n",
+               (int)rc, (unsigned)cvp_espnow_rx_waiting(),
+               (unsigned)cvp_espnow_rx_overflow_count());
+      }
     }
   }
 =}
@@ -37,14 +51,19 @@ reactor ESPNowReceiver {
       return;
     }
     self->ready = true;
-    printf("[ESPNowReceiver] ready channel=%u\n", (unsigned)CVP_ESPNOW_CHANNEL);
+    printf("[ESPNowReceiver] ready channel=%u queue=%u pending_cap=%u\n",
+           (unsigned)CVP_ESPNOW_CHANNEL, (unsigned)CVP_ESPNOW_RX_QUEUE_LEN, 8u);
   =}
 
-  reaction(packet_ready) -> frame {=
+  reaction(packet_ready) -> frame, packet_ready {=
     CvpEspNowFrame f;
     if (!cvp_espnow_rx_pop(&f)) {
       return;
     }
     lf_set(frame, f);
+    /* Chain-drain: keep processing if Wi-Fi burst outpaced pending events. */
+    if (cvp_espnow_rx_waiting() > 0) {
+      lf_schedule(packet_ready, 0);
+    }
   =}
 }

@@ -1,0 +1,2 @@
+Monocypher 4.0.3
+Upgraded from 4.0.2 to fix EdDSA/Ed25519 signing timing leak.

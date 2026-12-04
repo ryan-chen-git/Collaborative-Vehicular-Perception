@@ -148,4 +148,11 @@ bool cvp_espnow_rx_pop(CvpEspNowFrame *out) {
   return xQueueReceive(s_rx_queue, out, 0) == pdTRUE;
 }
 
+uint32_t cvp_espnow_rx_waiting(void) {
+  if (s_rx_queue == NULL) {
+    return 0;
+  }
+  return (uint32_t)uxQueueMessagesWaiting(s_rx_queue);
+}
+
 uint32_t cvp_espnow_rx_overflow_count(void) { return s_rx_overflow; }

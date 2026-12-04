@@ -1,0 +1,87 @@
+/**
+ * Sign an encoded trajectory body with the transmitter Ed25519 private key.
+ * Optionally applies a hardware-test mode (tamper / replay / wrong key / unsigned).
+ * Never forwards a frame if signing fails (except UNSIGNED mode, which strips the sig).
+ */
+preamble {=
+  #include <stdio.h>
+  #include <string.h>
+  #include <inttypes.h>
+  #include "packet.h"
+  #include "crypto.h"
+  #include "crypto_metrics.h"
+  #include "hw_test_mode.h"
+  #include "tx_key_load.h"
+  #include "reactor-uc/reactor-uc.h"
+=}
+
+reactor Signer {
+  input wire_in: CvpWireBuffer
+  output wire_out: CvpWireBuffer
+  output reject: bool
+
+  state ready: bool = false
+  state crypto: CvpCryptoContext
+  state sign_ok: uint32_t = 0
+  state sign_fail: uint32_t = 0
+
+  reaction(startup) {=
+    memset(&self->crypto, 0, sizeof(self->crypto));
+    if (cvp_tx_load_signing_key(&self->crypto) != CVP_CRYPTO_OK) {
+      printf("[Signer] failed to load private key\n");
+      self->ready = false;
+      return;
+    }
+    self->ready = true;
+    printf("CVP side=TX event=SIGNER_READY mode=%s\n", cvp_hw_test_mode_name());
+  =}
+
+  reaction(shutdown) {=
+    cvp_crypto_cleanup(&self->crypto);
+    self->ready = false;
+  =}
+
+  reaction(wire_in) -> wire_out, reject {=
+    if (!self->ready) {
+      self->sign_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=signer_not_ready mode=%s\n",
+             cvp_hw_test_mode_name());
+      lf_set(reject, true);
+      return;
+    }
+    if (wire_in->value.len != CVP_UNSIGNED_PAYLOAD_SIZE) {
+      self->sign_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=bad_body_len mode=%s\n",
+             cvp_hw_test_mode_name());
+      lf_set(reject, true);
+      return;
+    }
+
+    CvpWireBuffer out;
+    memset(&out, 0, sizeof(out));
+    memcpy(out.data, wire_in->value.data, wire_in->value.len);
+    size_t out_len = 0;
+    CvpCryptoStatus st =
+        cvp_crypto_sign_packet(&self->crypto, out.data, sizeof(out.data),
+                               wire_in->value.len, &out_len);
+    if (st != CVP_CRYPTO_OK) {
+      self->sign_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=sign_fail mode=%s\n",
+             cvp_hw_test_mode_name());
+      lf_set(reject, true);
+      return;
+    }
+
+    if (cvp_hw_test_apply(out.data, sizeof(out.data), &out_len) != 0) {
+      self->sign_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=hw_mode_apply_fail mode=%s\n",
+             cvp_hw_test_mode_name());
+      lf_set(reject, true);
+      return;
+    }
+
+    out.len = (uint16_t)out_len;
+    self->sign_ok++;
+    lf_set(wire_out, out);
+  =}
+}

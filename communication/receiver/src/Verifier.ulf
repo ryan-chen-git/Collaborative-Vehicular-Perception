@@ -1,0 +1,147 @@
+/**
+ * Authenticate ESP-NOW frames: structural checks, Ed25519 verify, replay guard.
+ * Emits structured CVP AUTH log lines for hardware validation.
+ */
+preamble {=
+  #include <stdio.h>
+  #include <string.h>
+  #include <inttypes.h>
+  #include "packet.h"
+  #include "espnow_transport.h"
+  #include "crypto.h"
+  #include "crypto_metrics.h"
+  #include "replay.h"
+  #include "trusted_keys.h"
+  #include "cvp_log.h"
+  #include "reactor-uc/reactor-uc.h"
+
+  static uint32_t cvp_read_u32_le(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+  }
+  static uint64_t cvp_read_u64_le(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+      v |= ((uint64_t)p[i]) << (8 * i);
+    }
+    return v;
+  }
+=}
+
+reactor Verifier {
+  input frame: CvpEspNowFrame
+  output verified: CvpEspNowFrame
+  output reject: bool
+
+  state crypto_ready: bool = false
+  state replay: CvpReplayTracker
+  state verify_ok: uint32_t = 0
+  state verify_fail: uint32_t = 0
+
+  reaction(startup) {=
+    cvp_crypto_metrics_reset(NULL);
+    cvp_replay_tracker_init(&self->replay);
+    self->crypto_ready = true;
+    printf("CVP side=RX event=BOOT trusted_keys=%u\n", cvp_trusted_key_count());
+  =}
+
+  reaction(frame) -> verified, reject {=
+    const CvpEspNowFrame *f = &frame->value;
+    CvpCryptoMetrics *m = cvp_crypto_metrics_get();
+    uint32_t overflow = cvp_espnow_rx_overflow_count();
+
+    uint32_t session_id = 0;
+    uint32_t sequence = 0;
+    uint64_t t_ms = 0;
+    if (f->len >= CVP_UNSIGNED_PAYLOAD_SIZE) {
+      session_id = cvp_read_u32_le(&f->data[4]);
+      sequence = cvp_read_u32_le(&f->data[8]);
+      t_ms = cvp_read_u64_le(&f->data[12]);
+    }
+
+    if (!self->crypto_ready) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      "verifier_not_ready", overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+
+    if (f->len < CVP_SIGNED_PAYLOAD_SIZE || f->len > CVP_MAX_PACKET_SIZE) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      /* Distinguish truncated/unsigned-looking frames. */
+      const char *reason = (f->len == CVP_UNSIGNED_PAYLOAD_SIZE) ? "unsigned_or_short" : "bad_len";
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      reason, overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+    if (!cvp_packet_is_signed_frame(f->data, f->len)) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      "missing_signature", overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+    if (f->len != CVP_SIGNED_PAYLOAD_SIZE) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      "unexpected_size", overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+
+    const uint8_t *body = f->data;
+    const size_t body_len = CVP_UNSIGNED_PAYLOAD_SIZE;
+    const uint8_t *signature = f->data + body_len;
+    uint8_t sender_id = body[1];
+
+    uint8_t public_key[CVP_PUBLIC_KEY_SIZE];
+    if (!cvp_trusted_key_lookup(sender_id, public_key)) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      "unknown_sender", overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+
+    CvpCryptoStatus vst =
+        cvp_crypto_verify_with_key(public_key, body, body_len, signature);
+    if (vst != CVP_CRYPTO_OK) {
+      self->verify_fail++;
+      cvp_crypto_metrics_record_auth_reject();
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      "bad_signature", overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+
+    CvpReplayStatus rst =
+        cvp_replay_tracker_check(&self->replay, sender_id, session_id, sequence);
+    if (!cvp_replay_status_is_accept(rst)) {
+      self->verify_fail++;
+      const char *reason = "replay";
+      if (rst == CVP_REPLAY_DUPLICATE) {
+        reason = "replay_duplicate";
+      } else if (rst == CVP_REPLAY_STALE) {
+        reason = "replay_stale";
+      } else if (rst == CVP_REPLAY_OLD_SESSION) {
+        reason = "replay_old_session";
+      }
+      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
+                      reason, overflow, m->replay_reject_count);
+      lf_set(reject, true);
+      return;
+    }
+
+    self->verify_ok++;
+    cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "ACCEPT",
+                    "none", overflow, m->replay_reject_count);
+    lf_set(verified, *f);
+  =}
+}

@@ -1,5 +1,6 @@
 /**
- * Validate and decode wire frames. Future Verifier inserts before this reactor.
+ * Validate and decode authenticated wire frames from Verifier.
+ * Replay protection is owned by Verifier; this reactor only checks payload.
  */
 preamble {=
   #include <stdio.h>
@@ -15,12 +16,7 @@ reactor PacketDecoder {
   output packet: CvpTrajectoryPacket
   output reject: bool
 
-  state tracker: CvpSeqTracker
   state malformed: uint32_t = 0
-
-  reaction(startup) {=
-    memset(&self->tracker, 0, sizeof(self->tracker));
-  =}
 
   reaction(frame) -> packet, reject {=
     CvpTrajectoryPacket pkt;
@@ -31,22 +27,6 @@ reactor PacketDecoder {
              (unsigned)frame->value.len, self->malformed);
       lf_set(reject, true);
       return;
-    }
-
-    CvpSeqStatus seq_st =
-        cvp_seq_tracker_update(&self->tracker, pkt.sender_id, pkt.sequence);
-    if (seq_st == CVP_SEQ_DUPLICATE || seq_st == CVP_SEQ_OUT_OF_ORDER) {
-      printf("[PacketDecoder] seq issue status=%d seq=%" PRIu32 " sender=%u\n", (int)seq_st,
-             pkt.sequence, (unsigned)pkt.sender_id);
-      lf_set(reject, true);
-      return;
-    }
-    if (seq_st == CVP_SEQ_GAP) {
-      printf("[PacketDecoder] sequence gap -> %" PRIu32 " (gaps=%" PRIu32 ")\n", pkt.sequence,
-             self->tracker.gap_count);
-    } else if (seq_st == CVP_SEQ_RESET) {
-      /* Future: pair with sender epoch / key rotation after restart. */
-      printf("[PacketDecoder] sender restart/reset seq=%" PRIu32 "\n", pkt.sequence);
     }
 
     lf_set(packet, pkt);

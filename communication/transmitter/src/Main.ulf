@@ -1,9 +1,9 @@
 /**
- * Transmitter: TrajectorySource -> PacketEncoder -> ESPNowSender
- * Future: insert Signer between PacketEncoder and ESPNowSender.
+ * Transmitter: TrajectorySource -> PacketEncoder -> Signer -> ESPNowSender
  */
 import TrajectorySource from "TrajectorySource.ulf"
 import PacketEncoder from "PacketEncoder.ulf"
+import Signer from "Signer.ulf"
 import ESPNowSender from "ESPNowSender.ulf"
 
 preamble {=
@@ -15,8 +15,10 @@ preamble {=
 main reactor {
   source = new TrajectorySource()
   encoder = new PacketEncoder()
+  signer = new Signer()
   sender = new ESPNowSender()
 
   source.packet -> encoder.packet
-  encoder.wire -> sender.wire
+  encoder.wire -> signer.wire_in
+  signer.wire_out -> sender.wire
 }

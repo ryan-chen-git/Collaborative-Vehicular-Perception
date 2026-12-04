@@ -31,6 +31,44 @@ if(NOT DEFINED ESP_IDF_BOARD)
   endif()
 endif()
 
+# Lab convenience only. Production: omit this and provision keys/local_*.h.
+option(CVP_ALLOW_DEV_KEYS "Allow committed DEV-ONLY Ed25519 keys" OFF)
+if(DEFINED ENV{CVP_ALLOW_DEV_KEYS} AND "$ENV{CVP_ALLOW_DEV_KEYS}" STREQUAL "1")
+  set(CVP_ALLOW_DEV_KEYS ON CACHE BOOL "Allow committed DEV-ONLY Ed25519 keys" FORCE)
+endif()
+
+# Hardware validation attack modes (TX only). Default NORMAL; non-NORMAL requires enable.
+option(CVP_ENABLE_HW_TEST_MODES "Enable transmitter hardware test/attack modes" OFF)
+set(CVP_HW_TEST_MODE "NORMAL" CACHE STRING
+    "TX hardware test mode: NORMAL|TAMPER_PAYLOAD|TAMPER_SIGNATURE|REPLAY|WRONG_KEY|UNSIGNED")
+if(DEFINED ENV{CVP_ENABLE_HW_TEST_MODES} AND "$ENV{CVP_ENABLE_HW_TEST_MODES}" STREQUAL "1")
+  set(CVP_ENABLE_HW_TEST_MODES ON CACHE BOOL "Enable transmitter hardware test/attack modes" FORCE)
+endif()
+if(DEFINED ENV{CVP_HW_TEST_MODE})
+  set(CVP_HW_TEST_MODE "$ENV{CVP_HW_TEST_MODE}" CACHE STRING "TX hardware test mode" FORCE)
+endif()
+
+set(_CVP_HW_MODE_ID 0)
+if(CVP_HW_TEST_MODE STREQUAL "NORMAL")
+  set(_CVP_HW_MODE_ID 0)
+elseif(CVP_HW_TEST_MODE STREQUAL "TAMPER_PAYLOAD")
+  set(_CVP_HW_MODE_ID 1)
+elseif(CVP_HW_TEST_MODE STREQUAL "TAMPER_SIGNATURE")
+  set(_CVP_HW_MODE_ID 2)
+elseif(CVP_HW_TEST_MODE STREQUAL "REPLAY")
+  set(_CVP_HW_MODE_ID 3)
+elseif(CVP_HW_TEST_MODE STREQUAL "WRONG_KEY")
+  set(_CVP_HW_MODE_ID 4)
+elseif(CVP_HW_TEST_MODE STREQUAL "UNSIGNED")
+  set(_CVP_HW_MODE_ID 5)
+else()
+  message(FATAL_ERROR "Unknown CVP_HW_TEST_MODE=${CVP_HW_TEST_MODE}")
+endif()
+if(NOT _CVP_HW_MODE_ID EQUAL 0 AND NOT CVP_ENABLE_HW_TEST_MODES)
+  message(FATAL_ERROR
+    "CVP_HW_TEST_MODE=${CVP_HW_TEST_MODE} requires -DCVP_ENABLE_HW_TEST_MODES=ON")
+endif()
+
 idf_build_process(
   ${ESP_IDF_BOARD}
   COMPONENTS
@@ -48,14 +86,39 @@ add_executable(${LF_MAIN_TARGET})
 include($ENV{REACTOR_UC_PATH}/cmake/ulfc.cmake)
 
 lf_setup()
-lf_run_lfc(OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ FILES src/${LF_MAIN}.ulf)
+lf_run_lfc(OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/
+           FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/${LF_MAIN}.ulf)
 lf_build_generated_code(${LF_MAIN_TARGET}
                         ${CMAKE_CURRENT_SOURCE_DIR}/src-gen/${LF_MAIN})
 
 set(CVP_COMMON_DIR ${CMAKE_CURRENT_LIST_DIR}/../common)
-target_sources(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR}/packet.c
-                                         ${CVP_COMMON_DIR}/espnow_transport.c)
-target_include_directories(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR})
+set(CVP_KEYS_DIR ${CMAKE_CURRENT_LIST_DIR}/../keys)
+set(CVP_MONOCYPHER_DIR ${CVP_COMMON_DIR}/third_party/monocypher)
+
+target_sources(
+  ${LF_MAIN_TARGET}
+  PRIVATE ${CVP_COMMON_DIR}/packet.c
+          ${CVP_COMMON_DIR}/espnow_transport.c
+          ${CVP_COMMON_DIR}/crypto.c
+          ${CVP_COMMON_DIR}/crypto_metrics.c
+          ${CVP_COMMON_DIR}/replay.c
+          ${CVP_COMMON_DIR}/tx_key_load.c
+          ${CVP_COMMON_DIR}/hw_test_mode.c
+          ${CVP_MONOCYPHER_DIR}/monocypher.c
+          ${CVP_MONOCYPHER_DIR}/monocypher-ed25519.c)
+
+target_include_directories(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR} ${CVP_KEYS_DIR})
+
+if(CVP_ALLOW_DEV_KEYS)
+  target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_ALLOW_DEV_KEYS=1)
+  message(WARNING "CVP_ALLOW_DEV_KEYS=ON — DEV-ONLY signing keys may be linked (lab only)")
+endif()
+
+target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_HW_TEST_MODE=${_CVP_HW_MODE_ID})
+if(CVP_ENABLE_HW_TEST_MODES)
+  target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_ENABLE_HW_TEST_MODES=1)
+  message(WARNING "CVP_ENABLE_HW_TEST_MODES=ON mode=${CVP_HW_TEST_MODE} (lab HW validation only)")
+endif()
 
 target_compile_options(${LF_MAIN_TARGET} PRIVATE -Wno-unused-parameter)
 target_compile_options(reactor-uc PRIVATE -Wno-unused-parameter)
@@ -67,6 +130,7 @@ target_link_libraries(
           idf::esp_event
           idf::esp_netif
           idf::esp_wifi
-          idf::esp_timer)
+          idf::esp_timer
+          idf::esp_hw_support)
 
 idf_build_executable(${LF_MAIN_TARGET})

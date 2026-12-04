@@ -31,6 +31,12 @@ if(NOT DEFINED ESP_IDF_BOARD)
   endif()
 endif()
 
+# Lab convenience only. Production: omit this and provision keys/local_*.h.
+option(CVP_ALLOW_DEV_KEYS "Allow committed DEV-ONLY Ed25519 keys" OFF)
+if(DEFINED ENV{CVP_ALLOW_DEV_KEYS} AND "$ENV{CVP_ALLOW_DEV_KEYS}" STREQUAL "1")
+  set(CVP_ALLOW_DEV_KEYS ON CACHE BOOL "Allow committed DEV-ONLY Ed25519 keys" FORCE)
+endif()
+
 idf_build_process(
   ${ESP_IDF_BOARD}
   COMPONENTS
@@ -48,14 +54,32 @@ add_executable(${LF_MAIN_TARGET})
 include($ENV{REACTOR_UC_PATH}/cmake/ulfc.cmake)
 
 lf_setup()
-lf_run_lfc(OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ FILES src/${LF_MAIN}.ulf)
+lf_run_lfc(OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/
+           FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/${LF_MAIN}.ulf)
 lf_build_generated_code(${LF_MAIN_TARGET}
                         ${CMAKE_CURRENT_SOURCE_DIR}/src-gen/${LF_MAIN})
 
 set(CVP_COMMON_DIR ${CMAKE_CURRENT_LIST_DIR}/../common)
-target_sources(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR}/packet.c
-                                         ${CVP_COMMON_DIR}/espnow_transport.c)
-target_include_directories(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR})
+set(CVP_KEYS_DIR ${CMAKE_CURRENT_LIST_DIR}/../keys)
+set(CVP_MONOCYPHER_DIR ${CVP_COMMON_DIR}/third_party/monocypher)
+
+target_sources(
+  ${LF_MAIN_TARGET}
+  PRIVATE ${CVP_COMMON_DIR}/packet.c
+          ${CVP_COMMON_DIR}/espnow_transport.c
+          ${CVP_COMMON_DIR}/crypto.c
+          ${CVP_COMMON_DIR}/crypto_metrics.c
+          ${CVP_COMMON_DIR}/replay.c
+          ${CVP_COMMON_DIR}/trusted_keys.c
+          ${CVP_MONOCYPHER_DIR}/monocypher.c
+          ${CVP_MONOCYPHER_DIR}/monocypher-ed25519.c)
+
+target_include_directories(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR} ${CVP_KEYS_DIR})
+
+if(CVP_ALLOW_DEV_KEYS)
+  target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_ALLOW_DEV_KEYS=1)
+  message(WARNING "CVP_ALLOW_DEV_KEYS=ON — DEV-ONLY trusted keys may be linked (lab only)")
+endif()
 
 target_compile_options(${LF_MAIN_TARGET} PRIVATE -Wno-unused-parameter)
 target_compile_options(reactor-uc PRIVATE -Wno-unused-parameter)
@@ -67,6 +91,7 @@ target_link_libraries(
           idf::esp_event
           idf::esp_netif
           idf::esp_wifi
-          idf::esp_timer)
+          idf::esp_timer
+          idf::esp_hw_support)
 
 idf_build_executable(${LF_MAIN_TARGET})

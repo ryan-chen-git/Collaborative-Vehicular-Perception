@@ -48,6 +48,9 @@ int cvp_espnow_start_receiver(CvpEspNowRxNotifyFn notify_fn, void *notify_ctx);
 /** Non-blocking pop from the RX queue. Returns true if a frame was copied. */
 bool cvp_espnow_rx_pop(CvpEspNowFrame *out);
 
+/** Number of frames currently waiting in the RX queue. */
+uint32_t cvp_espnow_rx_waiting(void);
+
 /** Number of frames dropped because the RX queue was full. */
 uint32_t cvp_espnow_rx_overflow_count(void);
 

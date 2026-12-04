@@ -1,20 +1,21 @@
 /**
- * Simulated pedestrian trajectories compatible with TrajectoryTest PedestrianData.
- * Replaceable later with a Raspberry Pi UART input reactor.
+ * Deterministic simulated pedestrian trajectories for hardware validation.
+ * No radar / Raspberry Pi / driving robot required.
+ *
+ * Emits one CvpTrajectoryPacket every 100 ms with fixed kinematics so TX/RX
+ * log analysis is reproducible across runs (session_id still comes from NVS).
  */
 preamble {=
-  #include <stdlib.h>
+  #include <stdio.h>
+  #include <inttypes.h>
   #include "packet.h"
   #include "espnow_transport.h"
+  #include "replay.h"
   #include "reactor-uc/reactor-uc.h"
 
   #define CVP_RADAR_DT 0.1f
   #define CVP_TX_SENDER_ID 1
   #define CVP_TX_PEDESTRIAN_ID 1
-
-  static float cvp_rand_range(float min_v, float max_v) {
-    return min_v + (max_v - min_v) * ((float)rand() / (float)RAND_MAX);
-  }
 =}
 
 reactor TrajectorySource {
@@ -23,23 +24,36 @@ reactor TrajectorySource {
 
   state person: CvpPedestrianData
   state sequence: uint32_t = 0
-  state ticks: int = 0
+  state session_id: uint32_t = 0
   state started: bool = false
 
   reaction(startup) {=
+    uint32_t sess = 0;
+    if (cvp_session_next_id(&sess) != 0) {
+      printf("[TrajectorySource] session_id fallback/warning sess=%" PRIu32 "\n", sess);
+    }
+    self->session_id = sess;
+
+    /* Fixed initial state (deterministic HW test trajectory). */
     self->person.position.x = 2.54f;
-    self->person.position.y = cvp_rand_range(-0.4f, -0.15f);
+    self->person.position.y = -0.30f;
     self->person.velocity.x = 0.0f;
-    self->person.velocity.y = cvp_rand_range(0.05f, 0.2f);
+    self->person.velocity.y = 0.10f;
     self->person.acceleration.x = 0.0f;
-    self->person.acceleration.y = cvp_rand_range(-0.1f, 0.1f);
+    self->person.acceleration.y = 0.0f;
     self->started = true;
+    printf("CVP side=TX event=BOOT sess=%" PRIu32 " sender=%u interval_ms=100 traj=deterministic\n",
+           self->session_id, (unsigned)CVP_TX_SENDER_ID);
   =}
 
   reaction(tick) -> packet {=
     if (!self->started) {
       return;
     }
+
+    /* Constant-velocity integration with a deterministic accel pulse every 10 steps. */
+    self->person.acceleration.x = 0.0f;
+    self->person.acceleration.y = ((self->sequence % 10u) == 9u) ? 0.05f : 0.0f;
 
     self->person.position.x +=
         self->person.velocity.x * CVP_RADAR_DT +
@@ -50,22 +64,13 @@ reactor TrajectorySource {
     self->person.velocity.x += self->person.acceleration.x * CVP_RADAR_DT;
     self->person.velocity.y += self->person.acceleration.y * CVP_RADAR_DT;
 
-    if (self->ticks < 5) {
-      self->ticks++;
-    }
-    if (self->ticks >= 5 && cvp_rand_range(0.0f, 1.0f) < 0.5f) {
-      self->person.acceleration.y = cvp_rand_range(-0.1f, 0.1f);
-      self->ticks = 0;
-    } else {
-      self->person.acceleration.y = 0.0f;
-    }
-
     self->sequence++;
 
     CvpTrajectoryPacket pkt;
     pkt.protocol_version = CVP_PROTOCOL_VERSION;
     pkt.sender_id = CVP_TX_SENDER_ID;
     pkt.flags = 0;
+    pkt.session_id = self->session_id;
     pkt.sequence = self->sequence;
     pkt.timestamp_ms = cvp_espnow_time_ms();
     pkt.pedestrian_id = CVP_TX_PEDESTRIAN_ID;

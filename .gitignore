@@ -8,10 +8,13 @@
 *.bin
 *.map
 communication/tests/test_packet
-# Local crypto material (future Ed25519)
+communication/tests/test_auth
+# Local crypto material (Ed25519) — never commit real private keys
 **/*.pem
 **/*.key
 **/private_keys/
+communication/keys/local_tx_private.h
+communication/keys/local_rx_trusted.h
 graphify-out/
 .vscode/
 .idea/

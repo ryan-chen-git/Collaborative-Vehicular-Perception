@@ -1,8 +1,11 @@
 /**
- * Receiver: ESPNowReceiver -> PacketDecoder -> TrajectoryOutput
- * Future: insert Verifier between ESPNowReceiver and PacketDecoder.
+ * Receiver: ESPNowReceiver -> Verifier -> PacketDecoder -> TrajectoryOutput
+ *
+ * Verifier and decoder rejections use separate input ports (LF does not allow
+ * multiple writers to the same port).
  */
 import ESPNowReceiver from "ESPNowReceiver.ulf"
+import Verifier from "Verifier.ulf"
 import PacketDecoder from "PacketDecoder.ulf"
 import TrajectoryOutput from "TrajectoryOutput.ulf"
 
@@ -14,10 +17,13 @@ preamble {=
 @keepalive(true)
 main reactor {
   rx = new ESPNowReceiver()
+  verifier = new Verifier()
   decoder = new PacketDecoder()
   out = new TrajectoryOutput()
 
-  rx.frame -> decoder.frame
+  rx.frame -> verifier.frame
+  verifier.verified -> decoder.frame
   decoder.packet -> out.packet
   decoder.reject -> out.reject
+  verifier.reject -> out.auth_reject
 }

@@ -4,10 +4,26 @@
  */
 preamble {=
   #include <stdio.h>
+  #include <string.h>
   #include <inttypes.h>
   #include "packet.h"
   #include "espnow_transport.h"
+  #include "crypto_metrics.h"
+  #include "cvp_log.h"
+  #include "hw_test_mode.h"
   #include "reactor-uc/reactor-uc.h"
+
+  static uint32_t cvp_rd_u32(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+  }
+  static uint64_t cvp_rd_u64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+      v |= ((uint64_t)p[i]) << (8 * i);
+    }
+    return v;
+  }
 =}
 
 reactor ESPNowSender {
@@ -26,36 +42,49 @@ reactor ESPNowSender {
       return;
     }
     self->ready = true;
-    printf("[ESPNowSender] ready channel=%u\n", (unsigned)CVP_ESPNOW_CHANNEL);
+    printf("CVP side=TX event=RADIO_READY channel=%u\n", (unsigned)CVP_ESPNOW_CHANNEL);
   =}
 
   reaction(wire) {=
     if (!self->ready) {
-      printf("[ESPNowSender] drop: not ready\n");
       self->tx_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=radio_not_ready mode=%s\n",
+             cvp_hw_test_mode_name());
       return;
     }
     if (wire->value.len == 0 || wire->value.len > CVP_MAX_PACKET_SIZE) {
-      printf("[ESPNowSender] drop: bad len=%u\n", (unsigned)wire->value.len);
       self->tx_fail++;
+      printf("CVP side=TX event=TX_PKT result=REJECT reason=bad_len mode=%s\n",
+             cvp_hw_test_mode_name());
       return;
     }
 
-    uint32_t seq = 0;
-    if (wire->value.len >= 8) {
-      seq = (uint32_t)wire->value.data[4] | ((uint32_t)wire->value.data[5] << 8) |
-            ((uint32_t)wire->value.data[6] << 16) | ((uint32_t)wire->value.data[7] << 24);
+    uint32_t session_id = 0;
+    uint32_t sequence = 0;
+    uint64_t t_ms = 0;
+    CvpPedestrianData ped;
+    memset(&ped, 0, sizeof(ped));
+    if (wire->value.len >= CVP_UNSIGNED_PAYLOAD_SIZE) {
+      session_id = cvp_rd_u32(&wire->value.data[4]);
+      sequence = cvp_rd_u32(&wire->value.data[8]);
+      t_ms = cvp_rd_u64(&wire->value.data[12]);
+      /* Best-effort decode for log fields (ignore failures). */
+      CvpTrajectoryPacket tmp;
+      if (cvp_packet_decode(wire->value.data, wire->value.len, &tmp) == CVP_OK) {
+        ped = tmp.pedestrian;
+      }
     }
 
+    CvpCryptoMetrics *m = cvp_crypto_metrics_get();
     int rc = cvp_espnow_send_broadcast(wire->value.data, wire->value.len);
     if (rc == 0) {
       self->tx_ok++;
-      printf("[ESPNowSender] sent seq=%" PRIu32 " len=%u ok=%" PRIu32 "\n", seq,
-             (unsigned)wire->value.len, self->tx_ok);
+      cvp_log_tx_pkt(session_id, sequence, t_ms, wire->value.len, m->last_sign_latency_us,
+                     cvp_hw_test_mode_name(), "SENT", "none", &ped);
     } else {
       self->tx_fail++;
-      printf("[ESPNowSender] send fail seq=%" PRIu32 " rc=%d fail=%" PRIu32 "\n", seq, rc,
-             self->tx_fail);
+      cvp_log_tx_pkt(session_id, sequence, t_ms, wire->value.len, m->last_sign_latency_us,
+                     cvp_hw_test_mode_name(), "REJECT", "espnow_send_fail", &ped);
     }
   =}
 }

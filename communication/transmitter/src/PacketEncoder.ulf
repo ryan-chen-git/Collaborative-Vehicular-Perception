@@ -1,6 +1,6 @@
 /**
  * Encode CvpTrajectoryPacket into the shared little-endian wire format.
- * Future Signer reactor inserts after this reactor.
+ * Signer reactor consumes this output and appends an Ed25519 signature.
  */
 preamble {=
   #include <stdio.h>

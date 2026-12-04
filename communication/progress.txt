@@ -11,3 +11,25 @@ implement digital signing
 Update: micro-LF transmitter/receiver for ESP32-C6 implemented under communication/.
 Both firmware images build (Main.bin). Host packet tests pass.
 Signing / UART / hardware radio tests still TODO.
+
+---
+Update (auth): Ed25519 signing + verification via Monocypher 4.0.2.
+Packet protocol v2 (46-byte body + 64-byte signature = 110 bytes).
+Signer / Verifier reactors wired into TX/RX mains with replay protection.
+Host tests: make -C communication/tests test (packet + auth) — pass.
+Firmware: transmitter and receiver Main.bin build for esp32c6.
+Hardware radio validation of signed packets still TODO.
+See communication/CRYPTO.md and communication/keys/README.md.
+
+---
+Update (auth review): Monocypher upgraded to 4.0.3 (signing timing fix).
+RFC 8032 TEST 1/2 vectors added; auth-before-replay confirmed/tested.
+Production builds require local keys unless CVP_ALLOW_DEV_KEYS=1.
+RX binary verified free of TX private seed; queue drain-reschedule added.
+
+---
+Update (HW prep): flash_tx/rx scripts, structured CVP logs, deterministic
+100 ms TrajectorySource, TX HW test modes (gated), analyze_hw_logs.py,
+HARDWARE_TESTING.md. Host tests pass; NORMAL firmwares rebuild OK.
+
+
