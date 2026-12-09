@@ -14,5 +14,9 @@ CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 # /dev/cu.usbmodem* on macOS and /dev/ttyACM* on Linux.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
+# Ed25519 verification (monocypher) runs in LF reactions on the main task and
+# needs about 4.6 KB of stack; the 3584-byte default overflows on the first packet.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
+
 CONFIG_ESP_WIFI_ENABLED=y
 CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n

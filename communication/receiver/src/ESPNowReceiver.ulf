@@ -1,14 +1,20 @@
 /**
  * ESP-NOW receive reactor.
- * Wi-Fi callback only copies into a FreeRTOS queue and schedules a physical
- * action; this reaction drains the queue and emits frames into the LF network.
+ * The Wi-Fi callback only copies frames into a FreeRTOS queue. A periodic
+ * timer drains that queue from the LF main task and emits frames into the LF
+ * network, one frame per poll.
  *
- * Capacity notes (queue len == @max_pending_events == 8):
- *   - Queue full  → frame dropped (cvp_espnow_rx_overflow_count).
- *   - Pending-event buffer full → schedule may fail while a frame is already
- *     queued; without a follow-up schedule that frame can sit unprocessed.
- *   Mitigation: after each pop, if more frames remain, reschedule packet_ready
- *   so a single successful notify can chain-drain the queue.
+ * Why polling and not a physical action: reactor-uc's ESP-IDF mutex
+ * (src/platform/esp-idf/esp_idf.c) releases a FreeRTOS mutex owned by the
+ * main task, so scheduling a physical action from the Wi-Fi task asserts in
+ * xTaskPriorityDisinherit on the first received frame. Do not call into
+ * reactor-uc from the Wi-Fi callback until that is fixed upstream.
+ *
+ * Capacity notes:
+ *   - Poll period 10 ms = up to 100 frames/s drained; the transmitter sends 10/s.
+ *   - Queue full (CVP_ESPNOW_RX_QUEUE_LEN == 8) → frame dropped
+ *     (cvp_espnow_rx_overflow_count). This happens if downstream reactions
+ *     (signature verification) stay slower than the arrival rate.
  */
 preamble {=
   #include <stdio.h>
@@ -16,54 +22,36 @@ preamble {=
   #include "packet.h"
   #include "espnow_transport.h"
   #include "reactor-uc/reactor-uc.h"
-
-  static Action *g_packet_ready = NULL;
-
-  static void cvp_rx_notify(void *ctx) {
-    (void)ctx;
-    if (g_packet_ready != NULL) {
-      lf_ret_t rc = g_packet_ready->schedule(g_packet_ready, 0, NULL);
-      if (rc != LF_OK) {
-        /* Frame remains in the FreeRTOS queue; a later successful schedule
-         * or the drain-reschedule path below must pick it up. */
-        printf("[ESPNowReceiver] schedule failed rc=%d waiting=%u overflow=%u\n",
-               (int)rc, (unsigned)cvp_espnow_rx_waiting(),
-               (unsigned)cvp_espnow_rx_overflow_count());
-      }
-    }
-  }
 =}
 
 reactor ESPNowReceiver {
-  @max_pending_events(8)
-  physical action packet_ready
+  timer poll(10 msec, 10 msec)
   output frame: CvpEspNowFrame
   state ready: bool = false
 
-  reaction(startup) -> packet_ready {=
+  reaction(startup) {=
     if (cvp_espnow_init(CVP_ESPNOW_CHANNEL) != 0) {
       printf("[ESPNowReceiver] init failed\n");
       return;
     }
-    g_packet_ready = (Action *)packet_ready;
-    if (cvp_espnow_start_receiver(cvp_rx_notify, NULL) != 0) {
+    /* No notify callback: the queue is drained by the poll timer below. */
+    if (cvp_espnow_start_receiver(NULL, NULL) != 0) {
       printf("[ESPNowReceiver] start_receiver failed\n");
       return;
     }
     self->ready = true;
-    printf("[ESPNowReceiver] ready channel=%u queue=%u pending_cap=%u\n",
-           (unsigned)CVP_ESPNOW_CHANNEL, (unsigned)CVP_ESPNOW_RX_QUEUE_LEN, 8u);
+    printf("[ESPNowReceiver] ready channel=%u queue=%u poll_ms=%u\n",
+           (unsigned)CVP_ESPNOW_CHANNEL, (unsigned)CVP_ESPNOW_RX_QUEUE_LEN, 10u);
   =}
 
-  reaction(packet_ready) -> frame, packet_ready {=
+  reaction(poll) -> frame {=
+    if (!self->ready) {
+      return;
+    }
     CvpEspNowFrame f;
     if (!cvp_espnow_rx_pop(&f)) {
       return;
     }
     lf_set(frame, f);
-    /* Chain-drain: keep processing if Wi-Fi burst outpaced pending events. */
-    if (cvp_espnow_rx_waiting() > 0) {
-      lf_schedule(packet_ready, 0);
-    }
   =}
 }

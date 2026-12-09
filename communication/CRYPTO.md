@@ -16,7 +16,7 @@ ESPNowReceiver -> Verifier -> PacketDecoder -> TrajectoryOutput
 PacketDecoder.reject -------------------------> TrajectoryOutput.reject
 ```
 
-Wi-Fi callbacks only enqueue frames and schedule a physical action. Ed25519
+Wi-Fi callbacks only enqueue frames; `ESPNowReceiver` polls the queue on a 10 ms timer. Ed25519
 sign/verify run inside LF reactions (`Signer` / `Verifier`).
 
 ## Packet format (v2)
@@ -56,12 +56,13 @@ See `keys/README.md`. Lab DEV-ONLY keys are committed but linked **only** when
 
 Library: Monocypher **4.0.3** (`crypto_ed25519_sign` / `crypto_ed25519_check`).
 
-## RX queue / physical-action capacity
+## RX queue capacity
 
-`CVP_ESPNOW_RX_QUEUE_LEN` and `@max_pending_events` are both 8. Queue overflow
-drops frames (counted). If physical-action scheduling fails while frames remain
-queued, `ESPNowReceiver` chain-reschedules after each pop to drain stranded
-frames.
+`CVP_ESPNOW_RX_QUEUE_LEN` is 8. Queue overflow drops frames (counted).
+`ESPNowReceiver` drains one frame per 10 ms poll (up to 100 frames/s), so the
+queue only fills if signature verification stays slower than the arrival rate.
+A physical action is not used: reactor-uc's ESP-IDF mutex asserts when a
+physical action is scheduled from the Wi-Fi task.
 
 ## Host tests
 

@@ -41,7 +41,9 @@ int cvp_espnow_send_broadcast(const uint8_t *data, size_t len);
 
 /**
  * Enable receive path: copies frames into a bounded FreeRTOS queue and
- * optionally invokes notify_fn (e.g. to schedule a physical action).
+ * optionally invokes notify_fn. notify_fn runs on the Wi-Fi task: do not
+ * schedule a reactor-uc physical action from it (its ESP-IDF mutex asserts
+ * when used from another task). Pass NULL and poll cvp_espnow_rx_pop().
  */
 int cvp_espnow_start_receiver(CvpEspNowRxNotifyFn notify_fn, void *notify_ctx);
 
