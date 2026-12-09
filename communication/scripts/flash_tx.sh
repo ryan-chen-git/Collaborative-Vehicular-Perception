@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Flash transmitter firmware to an ESP32-C6.
+# Flash transmitter firmware to an ESP32-C6
+# (SparkFun Qwiic Pocket ESP32-C6: native USB, port is /dev/cu.usbmodem* or /dev/ttyACM*).
 # Usage:
-#   ./flash_tx.sh /dev/cu.usbserial-XXXX
-#   ./flash_tx.sh /dev/cu.usbserial-XXXX --monitor
+#   ./flash_tx.sh /dev/cu.usbmodemXXXX
+#   ./flash_tx.sh /dev/cu.usbmodemXXXX --monitor
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,8 +13,8 @@ DO_MONITOR=0
 
 if [[ -z "$PORT" ]]; then
   echo "Usage: $0 <serial-port> [--monitor]"
-  echo "Example: $0 /dev/cu.usbserial-10 --monitor"
-  echo "List ports: ls /dev/cu.* /dev/tty.usb*"
+  echo "Example: $0 /dev/cu.usbmodem1101 --monitor   (Linux: /dev/ttyACM0)"
+  echo "List ports: ls /dev/cu.usbmodem* (macOS) or ls /dev/ttyACM* (Linux)"
   exit 1
 fi
 shift || true
@@ -45,7 +46,11 @@ echo "Flashing transmitter to $PORT ..."
   cd "$BUILD"
   "${ESPTOOL[@]}" --chip esp32c6 -p "$PORT" -b 460800 \
     --before default_reset --after hard_reset \
-    write_flash @"$BUILD/flash_args"
+    write_flash @"$BUILD/flash_args" || {
+      echo "Flash failed. If the board did not enter the bootloader, hold BOOT,"
+      echo "tap RESET, release BOOT, then run this script again."
+      exit 1
+    }
 )
 
 if [[ "$DO_MONITOR" -eq 1 ]]; then

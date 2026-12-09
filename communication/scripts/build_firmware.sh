@@ -20,13 +20,16 @@ if [[ -z "${IDF_PATH:-}" ]]; then
 fi
 if [[ -z "${REACTOR_UC_PATH:-}" ]]; then
   # shellcheck disable=SC1090
-  source "${HOME}/reactor-uc/env.zsh"
+  source "${HOME}/reactor-uc/env.bash"
 fi
 
 build_one() {
   local app="$1"
   echo "=== Building $app (CVP_ALLOW_DEV_KEYS=${ALLOW_DEV} HW_MODE=${HW_MODE} ENABLE_HW=${ENABLE_HW}) ==="
   rm -rf "$ROOT/$app/build"
+  # sdkconfig is generated from sdkconfig.defaults only when it does not exist.
+  # Delete it so board changes in sdkconfig.defaults (flash size, console) apply.
+  rm -f "$ROOT/$app/sdkconfig"
   mkdir -p "$ROOT/$app/build"
   local cmake_args=(
     -S "$ROOT/$app" -B "$ROOT/$app/build" -G Ninja

@@ -1,6 +1,18 @@
 CONFIG_IDF_TARGET="esp32c6"
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+
+# Board: SparkFun Qwiic Pocket Development Board - ESP32-C6
+# (ESP32-C6-MINI-1 module, 4 MB flash, no PSRAM).
+# The board was previously an ESP32-C6-DevKitC-1-N8 (8 MB); a 4 MB image also
+# runs on that board, so this setting works on both.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# The Pocket board's only USB-C port goes to the ESP32-C6's built-in
+# USB-Serial/JTAG controller (there is no USB-UART bridge chip), so send the
+# console (printf / ESP_LOG / CVP lines) there. It shows up as
+# /dev/cu.usbmodem* on macOS and /dev/ttyACM* on Linux.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
 CONFIG_ESP_WIFI_ENABLED=y
 CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n

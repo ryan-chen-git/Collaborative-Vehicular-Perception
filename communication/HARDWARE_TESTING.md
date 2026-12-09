@@ -5,7 +5,7 @@ This guide is for **physical two-board tests**. It is separate from software/hos
 | Kind | What | Command |
 |------|------|---------|
 | **Software** | Packet encode/decode, Ed25519, replay unit tests on the host | `make -C communication/tests test` |
-| **Hardware** | Over-the-air ESP-NOW + auth on two ESP32-C6 boards | This document |
+| **Hardware** | Over-the-air ESP-NOW + auth on two SparkFun Qwiic Pocket ESP32-C6 boards | This document |
 
 Both firmwares must already build; host tests must already pass before flashing.
 
@@ -43,25 +43,30 @@ Production: `CVP_ALLOW_DEV_KEYS=0` and require `local_*.h` (see `keys/README.md`
 
 ---
 
-## 3. Identify serial ports (macOS)
+## 3. Identify serial ports
+
+Boards: two **SparkFun Qwiic Pocket Development Board – ESP32-C6** (ESP32-C6-MINI-1, 4 MB flash).
+Their single USB-C port is the chip's built-in USB-Serial/JTAG, so no USB-UART driver is needed
+and the ports are `usbmodem` (macOS) / `ttyACM` (Linux) devices, not `usbserial`.
+Use a USB-C cable that carries data, not a charge-only one.
 
 Plug in **one** board, note the new device, then the second:
 
 ```bash
-ls /dev/cu.usb* /dev/cu.usbserial* /dev/cu.SLAB* /dev/cu.wchusbserial* 2>/dev/null
+ls /dev/cu.usbmodem*        # macOS
+ls /dev/ttyACM*             # Linux
 ```
-
-Typical names:
-
-- `/dev/cu.usbserial-10`
-- `/dev/cu.usbmodem*`
 
 Assign clearly, e.g.:
 
 ```bash
-export TX_PORT=/dev/cu.usbserial-10
-export RX_PORT=/dev/cu.usbserial-20
+export TX_PORT=/dev/cu.usbmodem1101
+export RX_PORT=/dev/cu.usbmodem1201
 ```
+
+If a board does not appear or flashing cannot connect, put it in the bootloader by hand:
+hold **BOOT**, tap **RESET**, release **BOOT**, then flash again. Press **RESET** afterwards
+if the app does not start on its own.
 
 ---
 
