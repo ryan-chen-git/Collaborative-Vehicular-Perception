@@ -82,6 +82,15 @@ if(CVP_ALLOW_DEV_KEYS)
 endif()
 
 target_compile_options(${LF_MAIN_TARGET} PRIVATE -Wno-unused-parameter)
+
+# The LF main target does not inherit ESP-IDF's optimization level, so these
+# sources would otherwise build at -O0. Unoptimized Ed25519 takes ~68 ms to
+# sign and ~240 ms to verify on the ESP32-C6, slower than the 100 ms packet
+# interval, and needs ~2.7 KB of stack in fe_mul alone.
+set_source_files_properties(
+  ${CVP_MONOCYPHER_DIR}/monocypher.c
+  ${CVP_MONOCYPHER_DIR}/monocypher-ed25519.c
+  PROPERTIES COMPILE_OPTIONS "-O2")
 target_compile_options(reactor-uc PRIVATE -Wno-unused-parameter)
 
 target_link_libraries(
