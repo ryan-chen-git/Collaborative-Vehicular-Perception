@@ -89,6 +89,18 @@ Images:
 - `communication/transmitter/build/Main.bin`
 - `communication/receiver/build/Main.bin`
 
+### Transmitter input (TX only)
+
+By default the transmitter simulates one pedestrian, which is what the tests below use.
+To send what the Raspberry Pi provides over USB instead:
+
+```bash
+CVP_TX_SOURCE=PI ./scripts/build_firmware.sh transmitter
+```
+
+That firmware sends nothing until the Pi does. It logs `event=PI_LINK status=up` on the
+first valid message and `status=down` after 0.5 s without one.
+
 ### Hardware test modes (TX only)
 
 Non-`NORMAL` modes **require** `CVP_ENABLE_HW_TEST_MODES=1`. Without that flag, CMake refuses non-NORMAL modes so they cannot slip into production builds.
@@ -159,16 +171,18 @@ python "$IDF_PATH/tools/idf_monitor.py" -p "$RX_PORT" -b 115200 \
 Structured lines begin with `CVP` and are parseable by the analyzer, e.g.:
 
 ```text
-CVP side=TX event=TX_PKT sess=3 seq=10 t_ms=1234 size=110 sign_us=150 mode=NORMAL result=SENT ...
-CVP side=RX event=AUTH sess=3 seq=10 t_ms=1234 size=110 verify_us=220 result=ACCEPT reason=none ...
-CVP side=RX event=TRAJ sess=3 seq=10 ... pos_x=2.540 ...
+CVP side=TX event=TX_PKT sess=3 seq=10 t_ms=1234 size=96 sign_us=8100 mode=NORMAL result=SENT reason=none frame=10 count=1 people=1:254:-21:0:10
+CVP side=RX event=AUTH sess=3 seq=10 t_ms=1234 size=96 verify_us=23000 result=ACCEPT reason=none ...
+CVP side=RX event=TRAJ sess=3 seq=10 ... frame=10 count=1 people=1:254:-21:0:10
+CVP side=RX event=PEOPLE_STATE status=unknown age_ms=512
 ```
 
+`people` is `id:x:y:vx:vy` in cm and cm/s, separated by `;`, or `none`.
 Fields include session, sequence, timestamp, packet size, sign/verify latency (µs), auth result, rejection reason, trajectory, and RX overflow / replay counters.
 
 **Do not** treat `t_ms` differences between TX and RX as one-way latency (clocks are boot-relative and unsynchronized).
 
-Trajectory data is **deterministic** at **100 ms** intervals (no radar / Pi / robot required).
+With the default `SIM` input, trajectory data is **deterministic** at **100 ms** intervals (no radar / Pi / robot required).
 
 ---
 

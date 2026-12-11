@@ -1,5 +1,9 @@
 /**
- * Print decoded trajectories with structured CVP TRAJ logs for HW validation.
+ * Print decoded people lists with structured CVP TRAJ logs for HW validation.
+ *
+ * Also tracks whether the people list is still current. "Nobody tracked" is a
+ * received message; no valid message for CVP_PEOPLE_TIMEOUT_MS means unknown,
+ * and the robot must then be cautious. Rejected frames do not count as valid.
  */
 preamble {=
   #include <stdio.h>
@@ -9,16 +13,21 @@ preamble {=
   #include "espnow_transport.h"
   #include "cvp_log.h"
   #include "reactor-uc/reactor-uc.h"
+
+  #define CVP_PEOPLE_TIMEOUT_MS 500u
 =}
 
 reactor TrajectoryOutput {
-  input packet: CvpTrajectoryPacket
+  timer check(0, 50 msec)
+  input packet: CvpPeoplePacket
   input reject: bool
   input auth_reject: bool
 
   state received_ok: uint32_t = 0
   state rejected: uint32_t = 0
   state auth_rejected: uint32_t = 0
+  state fresh: bool = false
+  state last_ok_ms: uint64_t = 0
 
   reaction(reject) {=
     if (reject->value) {
@@ -37,7 +46,20 @@ reactor TrajectoryOutput {
 
   reaction(packet) {=
     self->received_ok++;
-    const CvpTrajectoryPacket *p = &packet->value;
+    const CvpPeoplePacket *p = &packet->value;
     cvp_log_rx_traj(p, cvp_espnow_rx_overflow_count());
+    self->last_ok_ms = cvp_espnow_time_ms();
+    if (!self->fresh) {
+      self->fresh = true;
+      printf("CVP side=RX event=PEOPLE_STATE status=fresh\n");
+    }
+  =}
+
+  reaction(check) {=
+    const uint64_t age_ms = cvp_espnow_time_ms() - self->last_ok_ms;
+    if (self->fresh && age_ms > CVP_PEOPLE_TIMEOUT_MS) {
+      self->fresh = false;
+      printf("CVP side=RX event=PEOPLE_STATE status=unknown age_ms=%" PRIu64 "\n", age_ms);
+    }
   =}
 }

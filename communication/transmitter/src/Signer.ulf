@@ -1,5 +1,5 @@
 /**
- * Sign an encoded trajectory body with the transmitter Ed25519 private key.
+ * Sign an encoded people body with the transmitter Ed25519 private key.
  * Optionally applies a hardware-test mode (tamper / replay / wrong key / unsigned).
  * Never forwards a frame if signing fails (except UNSIGNED mode, which strips the sig).
  */
@@ -49,7 +49,8 @@ reactor Signer {
       lf_set(reject, true);
       return;
     }
-    if (wire_in->value.len != CVP_UNSIGNED_PAYLOAD_SIZE) {
+    if (wire_in->value.len == 0 ||
+        cvp_packet_body_len(wire_in->value.data, wire_in->value.len) != wire_in->value.len) {
       self->sign_fail++;
       printf("CVP side=TX event=TX_PKT result=REJECT reason=bad_body_len mode=%s\n",
              cvp_hw_test_mode_name());

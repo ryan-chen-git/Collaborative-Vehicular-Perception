@@ -20,10 +20,10 @@ CRYPTO_SRCS := \
 
 all: test_packet test_auth
 
-test_packet: test_packet.c $(COMMON)/packet.c $(COMMON)/packet.h
-	$(CC) $(CFLAGS) -o $@ test_packet.c $(COMMON)/packet.c $(LDFLAGS)
+test_packet: test_packet.c $(COMMON)/packet.c $(COMMON)/packet.h $(COMMON)/pi_link.c $(COMMON)/pi_link.h
+	$(CC) $(CFLAGS) -o $@ test_packet.c $(COMMON)/packet.c $(COMMON)/pi_link.c $(LDFLAGS)
 
-test_auth: test_auth.c $(CRYPTO_SRCS)
+test_auth: test_auth.c $(CRYPTO_SRCS) $(COMMON)/packet.h
 	$(CC) $(CFLAGS) -o $@ test_auth.c $(CRYPTO_SRCS) $(LDFLAGS)
 
 test: test_packet test_auth

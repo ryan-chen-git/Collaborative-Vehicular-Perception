@@ -1,5 +1,5 @@
 /**
- * Encode CvpTrajectoryPacket into the shared little-endian wire format.
+ * Encode CvpPeoplePacket into the shared little-endian wire format.
  * Signer reactor consumes this output and appends an Ed25519 signature.
  */
 preamble {=
@@ -10,7 +10,7 @@ preamble {=
 =}
 
 reactor PacketEncoder {
-  input packet: CvpTrajectoryPacket
+  input packet: CvpPeoplePacket
   output wire: CvpWireBuffer
 
   reaction(packet) -> wire {=

@@ -153,11 +153,11 @@ CvpCryptoStatus cvp_crypto_sign_packet(CvpCryptoContext *ctx, uint8_t *buf, size
   if (ctx == NULL || buf == NULL || out_len == NULL) {
     return CVP_CRYPTO_ERR_NULL;
   }
-  if (body_len != CVP_UNSIGNED_PAYLOAD_SIZE) {
+  if (body_len == 0 || cvp_packet_body_len(buf, body_len) != body_len) {
     cvp_crypto_metrics_record_sign(0, 0, 0);
     return CVP_CRYPTO_ERR_SIGN;
   }
-  if (buf_cap < CVP_SIGNED_PAYLOAD_SIZE) {
+  if (buf_cap < body_len + CVP_SIGNATURE_SIZE) {
     cvp_crypto_metrics_record_sign(0, 0, 0);
     return CVP_CRYPTO_ERR_SIGN;
   }

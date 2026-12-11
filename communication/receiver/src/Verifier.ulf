@@ -53,7 +53,7 @@ reactor Verifier {
     uint32_t session_id = 0;
     uint32_t sequence = 0;
     uint64_t t_ms = 0;
-    if (f->len >= CVP_UNSIGNED_PAYLOAD_SIZE) {
+    if (f->len >= CVP_HEADER_SIZE) {
       session_id = cvp_read_u32_le(&f->data[4]);
       sequence = cvp_read_u32_le(&f->data[8]);
       t_ms = cvp_read_u64_le(&f->data[12]);
@@ -68,35 +68,32 @@ reactor Verifier {
       return;
     }
 
-    if (f->len < CVP_SIGNED_PAYLOAD_SIZE || f->len > CVP_MAX_PACKET_SIZE) {
-      self->verify_fail++;
-      cvp_crypto_metrics_record_auth_reject();
-      /* Distinguish truncated/unsigned-looking frames. */
-      const char *reason = (f->len == CVP_UNSIGNED_PAYLOAD_SIZE) ? "unsigned_or_short" : "bad_len";
-      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
-                      reason, overflow, m->replay_reject_count);
-      lf_set(reject, true);
-      return;
+    /* Structure only: nothing here is trusted until the signature verifies. */
+    const uint8_t *body = f->data;
+    const size_t body_len = cvp_packet_body_len(f->data, f->len);
+    const char *bad = NULL;
+    if (f->len < CVP_MIN_BODY_SIZE || f->len > CVP_MAX_PACKET_SIZE) {
+      bad = "bad_len";
+    } else if (f->data[0] != CVP_PROTOCOL_VERSION) {
+      bad = "bad_version";
+    } else if (body_len == 0) {
+      bad = "bad_count";
+    } else if (f->len == body_len) {
+      bad = "unsigned_or_short";
+    } else if (f->len != body_len + CVP_SIGNATURE_SIZE) {
+      bad = "unexpected_size";
+    } else if (!cvp_packet_is_signed_frame(f->data, f->len)) {
+      bad = "missing_signature";
     }
-    if (!cvp_packet_is_signed_frame(f->data, f->len)) {
+    if (bad != NULL) {
       self->verify_fail++;
       cvp_crypto_metrics_record_auth_reject();
       cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
-                      "missing_signature", overflow, m->replay_reject_count);
-      lf_set(reject, true);
-      return;
-    }
-    if (f->len != CVP_SIGNED_PAYLOAD_SIZE) {
-      self->verify_fail++;
-      cvp_crypto_metrics_record_auth_reject();
-      cvp_log_rx_auth(session_id, sequence, t_ms, f->len, m->last_verify_latency_us, "REJECT",
-                      "unexpected_size", overflow, m->replay_reject_count);
+                      bad, overflow, m->replay_reject_count);
       lf_set(reject, true);
       return;
     }
 
-    const uint8_t *body = f->data;
-    const size_t body_len = CVP_UNSIGNED_PAYLOAD_SIZE;
     const uint8_t *signature = f->data + body_len;
     uint8_t sender_id = body[1];
 

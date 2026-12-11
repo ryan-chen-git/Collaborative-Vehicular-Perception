@@ -19,22 +19,45 @@ PacketDecoder.reject -------------------------> TrajectoryOutput.reject
 Wi-Fi callbacks only enqueue frames; `ESPNowReceiver` polls the queue on a 10 ms timer. Ed25519
 sign/verify run inside LF reactions (`Signer` / `Verifier`).
 
-## Packet format (v2)
+## Input from the Raspberry Pi
+
+With `CVP_TX_SOURCE=PI`, `TrajectorySource` reads the Pi-to-ESP32 message format
+(v1) from the board's USB serial port: `A5 5A | 01 | length | payload | XOR check`.
+`common/pi_link.c` removes that wrapper. One valid message produces one signed
+packet, including messages with nobody in them. Nothing is sent while the Pi is
+silent. The default, `SIM`, simulates one pedestrian every 100 ms.
+
+The XOR check only catches corruption. Signing starts on the transmitting ESP32,
+so the Pi and its USB cable are trusted.
+
+Logs go out on the same USB port, so the Pi must read and discard them.
+
+## Packet format (v3)
+
+`n` is the number of people. The payload is the Pi's, byte for byte.
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 1 | `protocol_version` (=2) |
+| 0 | 1 | `protocol_version` (=3) |
 | 1 | 1 | `sender_id` |
 | 2 | 2 | `flags` (bit0 = has signature) |
 | 4 | 4 | `session_id` (monotonic epoch) |
 | 8 | 4 | `sequence` |
 | 12 | 8 | `timestamp_ms` |
-| 20 | 1 | `pedestrian_id` |
-| 21 | 1 | reserved |
-| 22 | 24 | trajectory floats (pos/vel/acc) |
-| 46 | 64 | Ed25519 signature over bytes `[0..45]` |
+| 20 | 2 | `frame` (radar frame number, wraps at 65535) |
+| 22 | 1 | `count` (= n, may be 0) |
+| 23 | 9n | per person: `id` u8, `x` `y` i16 (cm), `vx` `vy` i16 (cm/s) |
+| 23+9n | 64 | Ed25519 signature over bytes `[0..22+9n]` |
 
-**Signed packet size: 110 bytes** (ESP-NOW practical limit 250).
+**Signed packet size: 87 + 9n bytes** (141 for six people). ESP-NOW's 250-byte
+limit allows at most 18 people. v2 packets are rejected, so both boards need
+v3 firmware.
+
+Coordinates are in the shared taped road frame; the Pi converts before sending.
+
+The receiver logs `event=PEOPLE_STATE status=unknown` once no valid packet has
+arrived for 0.5 s. That is different from `count=0`, which means the radar is
+working and sees nobody.
 
 Signature encoding: RFC 8032 Ed25519 `R || S` (64 bytes). Library: Monocypher
 4.0.2 (`crypto_ed25519_sign` / `crypto_ed25519_check`).

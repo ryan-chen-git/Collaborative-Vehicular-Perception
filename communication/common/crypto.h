@@ -91,7 +91,7 @@ CvpCryptoStatus cvp_crypto_verify_with_key(const uint8_t public_key[CVP_PUBLIC_K
 
 /**
  * Full TX path: set HAS_SIGNATURE on encoded body, sign body, append signature.
- * in_body_len must be CVP_UNSIGNED_PAYLOAD_SIZE. out_buf may alias in_body.
+ * body_len must be exactly the body cvp_packet_encode() wrote. Signs in place.
  */
 CvpCryptoStatus cvp_crypto_sign_packet(CvpCryptoContext *ctx, uint8_t *buf, size_t buf_cap,
                                        size_t body_len, size_t *out_len);

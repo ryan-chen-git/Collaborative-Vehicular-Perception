@@ -1,31 +1,51 @@
 /**
- * Deterministic simulated pedestrian trajectories for hardware validation.
- * No radar / Raspberry Pi / driving robot required.
+ * Source of the people list the transmitter signs and broadcasts.
  *
- * Emits one CvpTrajectoryPacket every 100 ms with fixed kinematics so TX/RX
- * log analysis is reproducible across runs (session_id still comes from NVS).
+ * Chosen at build time with CVP_TX_SOURCE (see scripts/build_firmware.sh):
+ *   SIM (default)  One simulated pedestrian every 100 ms, the same on every run,
+ *                  so TX/RX logs are comparable. No radar or Raspberry Pi needed.
+ *   PI             Messages from the Raspberry Pi over USB (common/pi_link.h),
+ *                  one packet per message, including "nobody tracked" ones.
+ *                  Sends nothing while the Pi is silent, so the robot can tell
+ *                  a dead link from an empty road.
  */
 preamble {=
   #include <stdio.h>
+  #include <string.h>
   #include <inttypes.h>
+  #include <math.h>
   #include "packet.h"
+  #include "pi_link.h"
   #include "espnow_transport.h"
   #include "replay.h"
   #include "reactor-uc/reactor-uc.h"
 
-  #define CVP_RADAR_DT 0.1f
+  #ifndef CVP_TX_SOURCE_PI
+  #define CVP_TX_SOURCE_PI 0
+  #endif
+
   #define CVP_TX_SENDER_ID 1
-  #define CVP_TX_PEDESTRIAN_ID 1
+  #define CVP_SIM_PEDESTRIAN_ID 1
+  #define CVP_SIM_DT 0.1f
+  #define CVP_SIM_TICKS 10u          /* 10 ms ticks per simulated packet */
+  #define CVP_PI_LINK_TIMEOUT_MS 500u
 =}
 
 reactor TrajectorySource {
-  timer tick(0, 100 msec)
-  output packet: CvpTrajectoryPacket
+  timer tick(0, 10 msec)
+  output packet: CvpPeoplePacket
 
-  state person: CvpPedestrianData
   state sequence: uint32_t = 0
   state session_id: uint32_t = 0
   state started: bool = false
+
+  state sim_ticks: uint32_t = 0
+  state sim_y: float = 0
+  state sim_vy: float = 0
+
+  state parser: CvpPiParser
+  state pi_up: bool = false
+  state pi_last_ms: uint64_t = 0
 
   reaction(startup) {=
     uint32_t sess = 0;
@@ -35,15 +55,12 @@ reactor TrajectorySource {
     self->session_id = sess;
 
     /* Fixed initial state (deterministic HW test trajectory). */
-    self->person.position.x = 2.54f;
-    self->person.position.y = -0.30f;
-    self->person.velocity.x = 0.0f;
-    self->person.velocity.y = 0.10f;
-    self->person.acceleration.x = 0.0f;
-    self->person.acceleration.y = 0.0f;
+    self->sim_y = -0.30f;
+    self->sim_vy = 0.10f;
+    memset(&self->parser, 0, sizeof(self->parser));
     self->started = true;
-    printf("CVP side=TX event=BOOT sess=%" PRIu32 " sender=%u interval_ms=100 traj=deterministic\n",
-           self->session_id, (unsigned)CVP_TX_SENDER_ID);
+    printf("CVP side=TX event=BOOT sess=%" PRIu32 " sender=%u source=%s\n", self->session_id,
+           (unsigned)CVP_TX_SENDER_ID, CVP_TX_SOURCE_PI ? "PI" : "SIM");
   =}
 
   reaction(tick) -> packet {=
@@ -51,30 +68,54 @@ reactor TrajectorySource {
       return;
     }
 
-    /* Constant-velocity integration with a deterministic accel pulse every 10 steps. */
-    self->person.acceleration.x = 0.0f;
-    self->person.acceleration.y = ((self->sequence % 10u) == 9u) ? 0.05f : 0.0f;
+    CvpPeoplePacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
 
-    self->person.position.x +=
-        self->person.velocity.x * CVP_RADAR_DT +
-        0.5f * self->person.acceleration.x * CVP_RADAR_DT * CVP_RADAR_DT;
-    self->person.position.y +=
-        self->person.velocity.y * CVP_RADAR_DT +
-        0.5f * self->person.acceleration.y * CVP_RADAR_DT * CVP_RADAR_DT;
-    self->person.velocity.x += self->person.acceleration.x * CVP_RADAR_DT;
-    self->person.velocity.y += self->person.acceleration.y * CVP_RADAR_DT;
+    if (CVP_TX_SOURCE_PI) {
+      const uint64_t now_ms = cvp_espnow_time_ms();
+      if (!cvp_pi_link_poll(&self->parser, &pkt.people)) {
+        if (self->pi_up && now_ms - self->pi_last_ms > CVP_PI_LINK_TIMEOUT_MS) {
+          self->pi_up = false;
+          printf("CVP side=TX event=PI_LINK status=down ok=%" PRIu32 " bad_version=%" PRIu32
+                 " bad_length=%" PRIu32 " bad_check=%" PRIu32 "\n",
+                 self->parser.ok_count, self->parser.bad_version_count,
+                 self->parser.bad_length_count, self->parser.bad_check_count);
+        }
+        return;
+      }
+      self->pi_last_ms = now_ms;
+      if (!self->pi_up) {
+        self->pi_up = true;
+        printf("CVP side=TX event=PI_LINK status=up\n");
+      }
+    } else {
+      if (self->sim_ticks++ % CVP_SIM_TICKS != 0u) {
+        return;
+      }
+      /* Constant velocity with a deterministic speed-up every 10th packet. */
+      const float ay = ((self->sequence % 10u) == 9u) ? 0.05f : 0.0f;
+      self->sim_y += self->sim_vy * CVP_SIM_DT + 0.5f * ay * CVP_SIM_DT * CVP_SIM_DT;
+      self->sim_vy += ay * CVP_SIM_DT;
+
+      pkt.people.frame = (uint16_t)(self->sequence + 1u); /* 100 ms apart here, not 55 */
+      pkt.people.count = 1;
+      pkt.people.person[0].id = CVP_SIM_PEDESTRIAN_ID;
+      pkt.people.person[0].x_cm = 254;
+      /* Wrap before int16 overflows (minutes into a run: the pedestrian keeps speeding up). */
+      if (self->sim_y > 300.0f) {
+        self->sim_y = -0.30f;
+        self->sim_vy = 0.10f;
+      }
+      pkt.people.person[0].y_cm = (int16_t)lroundf(self->sim_y * 100.0f);
+      pkt.people.person[0].vy_cms = (int16_t)lroundf(self->sim_vy * 100.0f);
+    }
 
     self->sequence++;
-
-    CvpTrajectoryPacket pkt;
     pkt.protocol_version = CVP_PROTOCOL_VERSION;
     pkt.sender_id = CVP_TX_SENDER_ID;
-    pkt.flags = 0;
     pkt.session_id = self->session_id;
     pkt.sequence = self->sequence;
     pkt.timestamp_ms = cvp_espnow_time_ms();
-    pkt.pedestrian_id = CVP_TX_PEDESTRIAN_ID;
-    pkt.pedestrian = self->person;
     lf_set(packet, pkt);
   =}
 }

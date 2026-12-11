@@ -26,26 +26,22 @@ static int g_failures = 0;
     }                                                                                                  \
   } while (0)
 
-static CvpTrajectoryPacket sample_packet(void) {
-  CvpTrajectoryPacket p;
+static CvpPeoplePacket sample_packet(void) {
+  CvpPeoplePacket p;
   memset(&p, 0, sizeof(p));
   p.protocol_version = CVP_PROTOCOL_VERSION;
   p.sender_id = CVP_TX_SENDER_ID_DEFAULT;
-  p.flags = 0;
   p.session_id = 3;
   p.sequence = 10;
   p.timestamp_ms = 999ULL;
-  p.pedestrian_id = 1;
-  p.pedestrian.position.x = 2.54f;
-  p.pedestrian.position.y = -0.25f;
-  p.pedestrian.velocity.x = 0.0f;
-  p.pedestrian.velocity.y = 0.12f;
-  p.pedestrian.acceleration.x = 0.0f;
-  p.pedestrian.acceleration.y = -0.05f;
+  p.people.frame = 1234;
+  p.people.count = 2;
+  p.people.person[0] = (CvpPerson){.id = 3, .x_cm = 120, .y_cm = 345, .vx_cms = -10, .vy_cms = -95};
+  p.people.person[1] = (CvpPerson){.id = 4, .x_cm = 254, .y_cm = -25, .vx_cms = 0, .vy_cms = 12};
   return p;
 }
 
-static int encode_and_sign(CvpCryptoContext *ctx, const CvpTrajectoryPacket *pkt, uint8_t *buf,
+static int encode_and_sign(CvpCryptoContext *ctx, const CvpPeoplePacket *pkt, uint8_t *buf,
                            size_t buf_cap, size_t *out_len) {
   size_t body_len = 0;
   if (cvp_packet_encode(pkt, buf, buf_cap, &body_len) != CVP_OK) {
@@ -59,11 +55,12 @@ static int encode_and_sign(CvpCryptoContext *ctx, const CvpTrajectoryPacket *pkt
 
 /** Simulate Verifier accept gate: structural + verify + replay. */
 static int verify_frame(const uint8_t *buf, size_t len, CvpReplayTracker *replay,
-                        CvpTrajectoryPacket *out_pkt) {
-  if (!cvp_packet_is_signed_frame(buf, len) || len != CVP_SIGNED_PAYLOAD_SIZE) {
+                        CvpPeoplePacket *out_pkt) {
+  if (!cvp_packet_is_signed_frame(buf, len)) {
     cvp_crypto_metrics_record_auth_reject();
     return -1;
   }
+  const size_t body_len = cvp_packet_body_len(buf, len);
   uint8_t sender_id = buf[1];
   uint32_t session_id = (uint32_t)buf[4] | ((uint32_t)buf[5] << 8) | ((uint32_t)buf[6] << 16) |
                         ((uint32_t)buf[7] << 24);
@@ -75,8 +72,7 @@ static int verify_frame(const uint8_t *buf, size_t len, CvpReplayTracker *replay
     cvp_crypto_metrics_record_auth_reject();
     return -2;
   }
-  if (cvp_crypto_verify_with_key(pk, buf, CVP_UNSIGNED_PAYLOAD_SIZE,
-                                 buf + CVP_UNSIGNED_PAYLOAD_SIZE) != CVP_CRYPTO_OK) {
+  if (cvp_crypto_verify_with_key(pk, buf, body_len, buf + body_len) != CVP_CRYPTO_OK) {
     cvp_crypto_metrics_record_auth_reject();
     return -3;
   }
@@ -96,16 +92,16 @@ static void test_valid_signed_packet(void) {
   EXPECT(cvp_crypto_init(&ctx) == CVP_CRYPTO_OK, "init");
   EXPECT(cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY) == CVP_CRYPTO_OK, "load sk");
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   EXPECT(encode_and_sign(&ctx, &in, buf, sizeof(buf), &len) == 0, "sign");
-  EXPECT(len == CVP_SIGNED_PAYLOAD_SIZE, "signed len");
+  EXPECT(len == CVP_SIGNED_SIZE(2u), "signed len");
   EXPECT(cvp_packet_is_signed_frame(buf, len), "has sig flag");
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == 0, "verify+decode");
   EXPECT(out.sequence == in.sequence, "seq");
   EXPECT(out.session_id == in.session_id, "sess");
@@ -118,16 +114,42 @@ static void test_modified_payload(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
-  buf[22] ^= 0x01; /* flip position.x LSB */
+  buf[24] ^= 0x01; /* first person's x LSB */
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -3, "tampered payload rejected");
+  cvp_crypto_cleanup(&ctx);
+}
+
+/** Every people count must sign and verify; changing the count must not. */
+static void test_all_counts(void) {
+  CvpCryptoContext ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  cvp_crypto_init(&ctx);
+  cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
+
+  CvpReplayTracker replay;
+  cvp_replay_tracker_init(&replay);
+  for (unsigned n = 0; n <= CVP_MAX_PEOPLE; n++) {
+    CvpPeoplePacket in = sample_packet();
+    in.sequence = 100u + n;
+    in.people.count = (uint8_t)n;
+    uint8_t buf[CVP_MAX_PACKET_SIZE];
+    size_t len = 0;
+    EXPECT(encode_and_sign(&ctx, &in, buf, sizeof(buf), &len) == 0, "sign any count");
+    EXPECT(len == CVP_SIGNED_SIZE(n), "signed size follows count");
+    CvpPeoplePacket out;
+    EXPECT(verify_frame(buf, len, &replay, &out) == 0, "verify any count");
+    EXPECT(out.people.count == n, "count preserved");
+    buf[22] ^= 0x01;
+    EXPECT(verify_frame(buf, len, &replay, &out) == -1, "changed count rejected");
+  }
   cvp_crypto_cleanup(&ctx);
 }
 
@@ -137,7 +159,7 @@ static void test_modified_header(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
@@ -145,7 +167,7 @@ static void test_modified_header(void) {
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -3, "tampered header rejected");
   cvp_crypto_cleanup(&ctx);
 }
@@ -156,15 +178,15 @@ static void test_modified_signature(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
-  buf[CVP_UNSIGNED_PAYLOAD_SIZE] ^= 0xff;
+  buf[CVP_BODY_SIZE(2u)] ^= 0xff;
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -3, "tampered sig rejected");
   cvp_crypto_cleanup(&ctx);
 }
@@ -175,7 +197,7 @@ static void test_incorrect_public_key(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
@@ -183,8 +205,8 @@ static void test_incorrect_public_key(void) {
   uint8_t wrong_pk[CVP_PUBLIC_KEY_SIZE];
   uint8_t wrong_sk[CVP_PRIVATE_KEY_SIZE];
   EXPECT(cvp_crypto_generate_keypair(wrong_sk, wrong_pk) == CVP_CRYPTO_OK, "gen other key");
-  EXPECT(cvp_crypto_verify_with_key(wrong_pk, buf, CVP_UNSIGNED_PAYLOAD_SIZE,
-                                    buf + CVP_UNSIGNED_PAYLOAD_SIZE) == CVP_CRYPTO_ERR_VERIFY,
+  EXPECT(cvp_crypto_verify_with_key(wrong_pk, buf, CVP_BODY_SIZE(2u),
+                                    buf + CVP_BODY_SIZE(2u)) == CVP_CRYPTO_ERR_VERIFY,
          "wrong pk fails");
   cvp_crypto_cleanup(&ctx);
 }
@@ -195,7 +217,7 @@ static void test_unknown_sender(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   in.sender_id = 99;
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
@@ -204,13 +226,13 @@ static void test_unknown_sender(void) {
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -2, "unknown sender rejected");
   cvp_crypto_cleanup(&ctx);
 }
 
 static void test_missing_signature(void) {
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   cvp_packet_encode(&in, buf, sizeof(buf), &len);
@@ -218,7 +240,7 @@ static void test_missing_signature(void) {
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -1, "missing sig rejected");
 }
 
@@ -228,14 +250,14 @@ static void test_truncated_malformed(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len - 1, &replay, &out) == -1, "truncated rejected");
   EXPECT(verify_frame(buf, 5, &replay, &out) == -1, "tiny rejected");
   cvp_crypto_cleanup(&ctx);
@@ -247,14 +269,14 @@ static void test_duplicate_and_stale(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == 0, "first ok");
   EXPECT(verify_frame(buf, len, &replay, &out) == -4, "duplicate rejected");
 
@@ -273,11 +295,11 @@ static void test_session_restart(void) {
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   in.session_id = 5;
   in.sequence = 1;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
@@ -303,7 +325,7 @@ static void test_signing_failure_no_transmit(void) {
   cvp_crypto_init(&ctx);
   /* No private key loaded */
   uint8_t buf[CVP_MAX_PACKET_SIZE];
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   size_t body = 0;
   cvp_packet_encode(&in, buf, sizeof(buf), &body);
   size_t out_len = 0;
@@ -386,17 +408,17 @@ static void test_auth_before_replay_state_update(void) {
   cvp_crypto_init(&ctx);
   cvp_crypto_load_private_key(&ctx, CVP_DEV_TX_PRIVATE_KEY);
 
-  CvpTrajectoryPacket in = sample_packet();
+  CvpPeoplePacket in = sample_packet();
   uint8_t buf[CVP_MAX_PACKET_SIZE];
   size_t len = 0;
   encode_and_sign(&ctx, &in, buf, sizeof(buf), &len);
-  buf[CVP_UNSIGNED_PAYLOAD_SIZE] ^= 0xaa; /* break signature */
+  buf[CVP_BODY_SIZE(2u)] ^= 0xaa; /* break signature */
 
   CvpReplayTracker replay;
   cvp_replay_tracker_init(&replay);
   EXPECT(!replay.initialized, "replay cold");
 
-  CvpTrajectoryPacket out;
+  CvpPeoplePacket out;
   EXPECT(verify_frame(buf, len, &replay, &out) == -3, "bad sig rejected");
   EXPECT(!replay.initialized, "replay unchanged after auth failure");
   EXPECT(replay.accept_count == 0, "no accept after auth failure");
@@ -414,6 +436,7 @@ int main(void) {
   test_public_matches_dev_header();
   test_valid_signed_packet();
   test_modified_payload();
+  test_all_counts();
   test_modified_header();
   test_modified_signature();
   test_incorrect_public_key();

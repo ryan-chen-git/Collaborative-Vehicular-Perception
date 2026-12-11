@@ -66,14 +66,16 @@ int cvp_hw_test_apply(uint8_t *buf, size_t buf_cap, size_t *inout_len) {
   return 0;
 #else
   const int mode = cvp_hw_test_mode();
+  /* Caller passes a signed frame; every mode but REPLAY needs its body length. */
+  const size_t body_len = cvp_packet_body_len(buf, *inout_len);
+  if (body_len == 0 || *inout_len != body_len + CVP_SIGNATURE_SIZE) {
+    return -1;
+  }
 
   if (mode == CVP_HW_TEST_UNSIGNED) {
-    /* Expect a signed buffer; strip signature and clear HAS_SIGNATURE flag. */
-    if (*inout_len < CVP_UNSIGNED_PAYLOAD_SIZE) {
-      return -1;
-    }
+    /* Strip signature and clear HAS_SIGNATURE flag. */
     buf[2] = (uint8_t)(buf[2] & (uint8_t)~0x01u); /* CVP_FLAG_HAS_SIGNATURE bit0 LE */
-    *inout_len = CVP_UNSIGNED_PAYLOAD_SIZE;
+    *inout_len = body_len;
     return 0;
   }
 
@@ -96,12 +98,8 @@ int cvp_hw_test_apply(uint8_t *buf, size_t buf_cap, size_t *inout_len) {
   }
 
   if (mode == CVP_HW_TEST_WRONG_KEY) {
-    if (*inout_len < CVP_UNSIGNED_PAYLOAD_SIZE || buf_cap < CVP_SIGNED_PAYLOAD_SIZE) {
-      return -1;
-    }
     ensure_wrong_key();
     /* Re-sign body (with HAS_SIGNATURE already set) using the wrong key. */
-    size_t body_len = CVP_UNSIGNED_PAYLOAD_SIZE;
     if (cvp_packet_set_signature_flag(buf, body_len) != CVP_OK) {
       return -1;
     }
@@ -116,18 +114,14 @@ int cvp_hw_test_apply(uint8_t *buf, size_t buf_cap, size_t *inout_len) {
   }
 
   if (mode == CVP_HW_TEST_TAMPER_PAYLOAD) {
-    if (*inout_len < CVP_SIGNED_PAYLOAD_SIZE) {
-      return -1;
-    }
-    buf[22] ^= 0x01u; /* position.x LSB */
+    /* First person's x LSB, or the frame number LSB when nobody is tracked.
+     * Never the count byte: that would fail the length check instead. */
+    buf[body_len > CVP_MIN_BODY_SIZE ? CVP_MIN_BODY_SIZE + 1u : CVP_HEADER_SIZE] ^= 0x01u;
     return 0;
   }
 
   if (mode == CVP_HW_TEST_TAMPER_SIGNATURE) {
-    if (*inout_len < CVP_SIGNED_PAYLOAD_SIZE) {
-      return -1;
-    }
-    buf[CVP_UNSIGNED_PAYLOAD_SIZE] ^= 0xffu;
+    buf[body_len] ^= 0xffu;
     return 0;
   }
 

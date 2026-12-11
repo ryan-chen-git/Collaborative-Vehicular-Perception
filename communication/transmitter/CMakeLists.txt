@@ -69,6 +69,16 @@ if(NOT _CVP_HW_MODE_ID EQUAL 0 AND NOT CVP_ENABLE_HW_TEST_MODES)
     "CVP_HW_TEST_MODE=${CVP_HW_TEST_MODE} requires -DCVP_ENABLE_HW_TEST_MODES=ON")
 endif()
 
+# Where the people list comes from: SIM (simulated pedestrian) or PI (USB serial).
+set(CVP_TX_SOURCE "SIM" CACHE STRING "TX input: SIM|PI")
+if(CVP_TX_SOURCE STREQUAL "SIM")
+  set(_CVP_TX_SOURCE_PI 0)
+elseif(CVP_TX_SOURCE STREQUAL "PI")
+  set(_CVP_TX_SOURCE_PI 1)
+else()
+  message(FATAL_ERROR "Unknown CVP_TX_SOURCE=${CVP_TX_SOURCE} (use SIM or PI)")
+endif()
+
 idf_build_process(
   ${ESP_IDF_BOARD}
   COMPONENTS
@@ -98,6 +108,7 @@ set(CVP_MONOCYPHER_DIR ${CVP_COMMON_DIR}/third_party/monocypher)
 target_sources(
   ${LF_MAIN_TARGET}
   PRIVATE ${CVP_COMMON_DIR}/packet.c
+          ${CVP_COMMON_DIR}/pi_link.c
           ${CVP_COMMON_DIR}/espnow_transport.c
           ${CVP_COMMON_DIR}/crypto.c
           ${CVP_COMMON_DIR}/crypto_metrics.c
@@ -115,6 +126,7 @@ if(CVP_ALLOW_DEV_KEYS)
 endif()
 
 target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_HW_TEST_MODE=${_CVP_HW_MODE_ID})
+target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_TX_SOURCE_PI=${_CVP_TX_SOURCE_PI})
 if(CVP_ENABLE_HW_TEST_MODES)
   target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_ENABLE_HW_TEST_MODES=1)
   message(WARNING "CVP_ENABLE_HW_TEST_MODES=ON mode=${CVP_HW_TEST_MODE} (lab HW validation only)")
@@ -140,6 +152,7 @@ target_link_libraries(
           idf::esp_netif
           idf::esp_wifi
           idf::esp_timer
-          idf::esp_hw_support)
+          idf::esp_hw_support
+          idf::hal)
 
 idf_build_executable(${LF_MAIN_TARGET})

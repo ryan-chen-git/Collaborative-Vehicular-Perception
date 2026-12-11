@@ -46,27 +46,29 @@ CONSTANTS
 static inline bool predictedCollisionFUNCTION
 
 int main(void) {
-    CvpTrajectoryPacket in = {.protocol_version = CVP_PROTOCOL_VERSION};
-    CvpTrajectoryPacket out;
-    CvpPedestrianData *p = &in.pedestrian;
-    float distance, speed;
+    CvpPeoplePacket in = {.protocol_version = CVP_PROTOCOL_VERSION, .people.count = 1};
+    CvpPeoplePacket out;
+    CvpPerson *p = &in.people.person[0];
+    float x, y, vx, vy, distance, speed;
 
-    while (scanf("%f%f%f%f%f%f%f%f",
-                 &p->position.x, &p->position.y,
-                 &p->velocity.x, &p->velocity.y,
-                 &p->acceleration.x, &p->acceleration.y,
-                 &distance, &speed) == 8) {
-        unsigned char data[CVP_UNSIGNED_PAYLOAD_SIZE];
+    while (scanf("%f%f%f%f%f%f", &x, &y, &vx, &vy, &distance, &speed) == 6) {
+        unsigned char data[CVP_MAX_PACKET_SIZE];
         size_t size;
+
+        // Radio packets carry whole centimetres and cm/s, with no acceleration.
+        p->x_cm = (int16_t)lroundf(x * 100.0f);
+        p->y_cm = (int16_t)lroundf(y * 100.0f);
+        p->vx_cms = (int16_t)lroundf(vx * 100.0f);
+        p->vy_cms = (int16_t)lroundf(vy * 100.0f);
 
         if (cvp_packet_encode(&in, data, sizeof(data), &size) != CVP_OK ||
             cvp_packet_decode(data, size, &out) != CVP_OK) {
             return 1;
         }
 
-        CvpPedestrianData q = out.pedestrian;
-        printf("%d\n", predictedCollision(distance, speed, q.position.y,
-                                          q.velocity.y, q.acceleration.y));
+        const CvpPerson *q = &out.people.person[0];
+        printf("%d\n", predictedCollision(distance, speed, q->y_cm / 100.0f,
+                                          q->vy_cms / 100.0f, 0.0f));
     }
     return 0;
 }
@@ -106,7 +108,7 @@ int main(void) {
             pedestrian = result["tracks"][0]["pedestrian"]
             values = [
                 pedestrian[field][axis]
-                for field in ("position", "velocity", "acceleration")
+                for field in ("position", "velocity")
                 for axis in ("x", "y")
             ]
             print(*values, 0.4, 0.2, file=rows)

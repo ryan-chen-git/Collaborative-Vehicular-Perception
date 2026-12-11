@@ -32,4 +32,9 @@ Update (HW prep): flash_tx/rx scripts, structured CVP logs, deterministic
 100 ms TrajectorySource, TX HW test modes (gated), analyze_hw_logs.py,
 HARDWARE_TESTING.md. Host tests pass; NORMAL firmwares rebuild OK.
 
-
+---
+Update (Pi message format): packet protocol v3 carries the Pi's people list
+(0-18 people, cm and cm/s) unchanged inside the signed packet. Both boards must
+be reflashed together. TX reads the Pi over USB when built with CVP_TX_SOURCE=PI;
+the default is still the simulated pedestrian. Not yet tested on hardware.
+Still TODO: sending the people list from the receiver to the Pololu.
