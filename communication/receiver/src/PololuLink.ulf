@@ -1,0 +1,59 @@
+/**
+ * Forward each verified people list to the Pololu 3pi+ over UART.
+ *
+ * Wiring: ESP32 IO16 (TX) -> 3pi+ GP29, and GND -> GND. 115200 8N1, 3.3 V.
+ * Uses the same wrapped message the Pi sends (common/pi_link.h), including
+ * count = 0. Nothing is sent while no valid packets arrive: the 3pi+ has its own
+ * 0.5 s timeout, which also covers a loose wire or a dead ESP32.
+ */
+preamble {=
+  #include <stdio.h>
+  #include "driver/uart.h"
+  #include "packet.h"
+  #include "pi_link.h"
+  #include "reactor-uc/reactor-uc.h"
+
+  #define CVP_ROBOT_UART UART_NUM_1
+  #define CVP_ROBOT_BAUD 115200
+  /* On the ESP32-C6-DevKitC-1, GPIO16 is shared with its USB-UART chip: pick
+   * another free pin for that board. */
+  #ifndef CVP_ROBOT_TX_PIN
+  #define CVP_ROBOT_TX_PIN 16
+  #endif
+=}
+
+reactor PololuLink {
+  input packet: CvpPeoplePacket
+  state ready: bool = false
+
+  reaction(startup) {=
+    const uart_config_t cfg = {
+        .baud_rate = CVP_ROBOT_BAUD,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+    /* Transmit buffer, so a write returns without waiting for the wire. */
+    esp_err_t err = uart_driver_install(CVP_ROBOT_UART, 256, 512, 0, NULL, 0);
+    if (err == ESP_OK) {
+      err = uart_param_config(CVP_ROBOT_UART, &cfg);
+    }
+    if (err == ESP_OK) {
+      err = uart_set_pin(CVP_ROBOT_UART, CVP_ROBOT_TX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
+                         UART_PIN_NO_CHANGE);
+    }
+    self->ready = (err == ESP_OK);
+    printf("CVP side=RX event=ROBOT_LINK status=%s tx_pin=%d\n",
+           self->ready ? "ready" : esp_err_to_name(err), CVP_ROBOT_TX_PIN);
+  =}
+
+  reaction(packet) {=
+    uint8_t msg[CVP_PI_MAX_MESSAGE_SIZE];
+    const size_t n = cvp_pi_message_encode(&packet->value.people, msg, sizeof(msg));
+    if (self->ready && n > 0) {
+      uart_write_bytes(CVP_ROBOT_UART, msg, n);
+    }
+  =}
+}

@@ -43,6 +43,31 @@ static int16_t read_i16_le(const uint8_t *p) {
   return (int16_t)(v > 32767 ? v - 65536 : v);
 }
 
+CvpPacketStatus cvp_people_encode(const CvpPeople *people, uint8_t *buf, size_t cap,
+                                  size_t *out_len) {
+  if (people == NULL || buf == NULL || out_len == NULL) {
+    return CVP_ERR_NULL;
+  }
+  if (people->count > CVP_MAX_PEOPLE) {
+    return CVP_ERR_FIELD;
+  }
+  if (cap < CVP_PEOPLE_SIZE(people->count)) {
+    return CVP_ERR_BUFFER;
+  }
+  write_u16_le(&buf[0], people->frame);
+  buf[2] = people->count;
+  for (uint8_t k = 0; k < people->count; k++) {
+    uint8_t *e = &buf[CVP_PEOPLE_SIZE(k)];
+    e[0] = people->person[k].id;
+    write_u16_le(&e[1], (uint16_t)people->person[k].x_cm);
+    write_u16_le(&e[3], (uint16_t)people->person[k].y_cm);
+    write_u16_le(&e[5], (uint16_t)people->person[k].vx_cms);
+    write_u16_le(&e[7], (uint16_t)people->person[k].vy_cms);
+  }
+  *out_len = CVP_PEOPLE_SIZE(people->count);
+  return CVP_OK;
+}
+
 CvpPacketStatus cvp_people_decode(const uint8_t *buf, size_t len, CvpPeople *out) {
   if (buf == NULL || out == NULL) {
     return CVP_ERR_NULL;
@@ -94,18 +119,13 @@ CvpPacketStatus cvp_packet_encode(const CvpPeoplePacket *pkt, uint8_t *out_buf, 
   write_u32_le(&out_buf[4], pkt->session_id);
   write_u32_le(&out_buf[8], pkt->sequence);
   write_u64_le(&out_buf[12], pkt->timestamp_ms);
-  write_u16_le(&out_buf[20], pkt->people.frame);
-  out_buf[22] = pkt->people.count;
-  for (uint8_t k = 0; k < pkt->people.count; k++) {
-    uint8_t *e = &out_buf[CVP_BODY_SIZE(k)];
-    e[0] = pkt->people.person[k].id;
-    write_u16_le(&e[1], (uint16_t)pkt->people.person[k].x_cm);
-    write_u16_le(&e[3], (uint16_t)pkt->people.person[k].y_cm);
-    write_u16_le(&e[5], (uint16_t)pkt->people.person[k].vx_cms);
-    write_u16_le(&e[7], (uint16_t)pkt->people.person[k].vy_cms);
+  size_t people_len = 0;
+  const CvpPacketStatus st = cvp_people_encode(&pkt->people, &out_buf[CVP_HEADER_SIZE],
+                                               out_cap - CVP_HEADER_SIZE, &people_len);
+  if (st != CVP_OK) {
+    return st;
   }
-
-  *out_len = CVP_BODY_SIZE(pkt->people.count);
+  *out_len = CVP_HEADER_SIZE + people_len;
   return CVP_OK;
 }
 

@@ -1,5 +1,6 @@
 /**
- * Receiver: ESPNowReceiver -> Verifier -> PacketDecoder -> TrajectoryOutput
+ * Receiver: ESPNowReceiver -> Verifier -> PacketDecoder -> TrajectoryOutput (log)
+ *                                                      \-> PololuLink (UART to the car)
  *
  * Verifier and decoder rejections use separate input ports (LF does not allow
  * multiple writers to the same port).
@@ -8,6 +9,7 @@ import ESPNowReceiver from "ESPNowReceiver.ulf"
 import Verifier from "Verifier.ulf"
 import PacketDecoder from "PacketDecoder.ulf"
 import TrajectoryOutput from "TrajectoryOutput.ulf"
+import PololuLink from "PololuLink.ulf"
 
 preamble {=
   #include "reactor-uc/reactor-uc.h"
@@ -20,10 +22,12 @@ main reactor {
   verifier = new Verifier()
   decoder = new PacketDecoder()
   out = new TrajectoryOutput()
+  robot = new PololuLink()
 
   rx.frame -> verifier.frame
   verifier.verified -> decoder.frame
   decoder.packet -> out.packet
+  decoder.packet -> robot.packet
   decoder.reject -> out.reject
   verifier.reject -> out.auth_reject
 }

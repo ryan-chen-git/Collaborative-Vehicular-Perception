@@ -127,6 +127,16 @@ static void test_pi_examples(void) {
   EXPECT(feed(&p, k_nobody, sizeof(k_nobody), &m) == 1, "empty frame parsed");
   EXPECT(m.frame == 1235 && m.count == 0, "empty frame values");
   EXPECT(p.ok_count == 2, "ok count");
+
+  /* The receiver must hand the car the same bytes the Pi sent. */
+  uint8_t msg[CVP_PI_MAX_MESSAGE_SIZE];
+  EXPECT(cvp_pi_message_encode(&pkt.people, msg, sizeof(msg)) == sizeof(k_one_person) &&
+             memcmp(msg, k_one_person, sizeof(k_one_person)) == 0,
+         "wrapped message matches example");
+  EXPECT(cvp_pi_message_encode(&m, msg, sizeof(msg)) == sizeof(k_nobody) &&
+             memcmp(msg, k_nobody, sizeof(k_nobody)) == 0,
+         "wrapped empty message matches example");
+  EXPECT(cvp_pi_message_encode(&pkt.people, msg, 16) == 0, "wrapped message too big");
 }
 
 static void test_pi_resync(void) {

@@ -14,6 +14,7 @@ TrajectorySource -> PacketEncoder -> Signer -> ESPNowSender
 ESPNowReceiver -> Verifier -> PacketDecoder -> TrajectoryOutput
                  \-> auth_reject --------------^
 PacketDecoder.reject -------------------------> TrajectoryOutput.reject
+PacketDecoder.packet -------------------------> PololuLink (UART to the car)
 ```
 
 Wi-Fi callbacks only enqueue frames; `ESPNowReceiver` polls the queue on a 10 ms timer. Ed25519
@@ -61,6 +62,21 @@ working and sees nobody.
 
 Signature encoding: RFC 8032 Ed25519 `R || S` (64 bytes). Library: Monocypher
 4.0.2 (`crypto_ed25519_sign` / `crypto_ed25519_check`).
+
+## Output to the Pololu 3pi+
+
+`PololuLink` forwards each verified people list over UART, wrapped exactly like the
+Pi's message (`A5 5A | 01 | length | payload | XOR check`).
+
+| ESP32 | 3pi+ 2040 |
+|---|---|
+| `16 (TX)` | `GP29` (UART0 RX) |
+| `GND` | `GND` |
+
+115200 baud, 8N1, 3.3 V. `TrajectoryTest/TrajectoryCARModule.lf` reads it. After
+0.5 s without a message the car drives no faster than its caution speed, and a car
+that has stopped for someone stays stopped until messages return. This cable is not
+authenticated.
 
 ## Replay protection
 

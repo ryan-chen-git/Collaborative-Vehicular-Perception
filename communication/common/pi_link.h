@@ -7,6 +7,9 @@
  * XOR of the payload bytes. The wrapper is removed here; the payload goes over
  * ESP-NOW unchanged, between our header and signature.
  *
+ * The receiving ESP32 uses the same message to pass verified lists to the 3pi+
+ * over UART (PololuLink.ulf), so both serial links speak one format.
+ *
  * The XOR check only catches corruption. Authenticity starts at the Signer, so
  * whoever controls the Pi's USB cable is trusted.
  */
@@ -27,6 +30,8 @@ extern "C" {
 #define CVP_PI_SYNC0 0xA5u
 #define CVP_PI_SYNC1 0x5Au
 #define CVP_PI_VERSION 0x01u
+#define CVP_PI_WRAPPER_SIZE 5u /* sync, version, length, check */
+#define CVP_PI_MAX_MESSAGE_SIZE (CVP_MAX_PEOPLE_SIZE + CVP_PI_WRAPPER_SIZE)
 
 /** Parser state. Zero-initialize before first use. */
 typedef struct {
@@ -45,6 +50,9 @@ typedef struct {
  * message. Anything invalid is dropped and the parser looks for the next sync.
  */
 bool cvp_pi_parser_push(CvpPiParser *p, uint8_t byte, CvpPeople *out);
+
+/** Write one wrapped message. Returns its length, or 0 if it does not fit. */
+size_t cvp_pi_message_encode(const CvpPeople *people, uint8_t *buf, size_t cap);
 
 /**
  * Read whatever the Pi has sent, without blocking, until one message completes.

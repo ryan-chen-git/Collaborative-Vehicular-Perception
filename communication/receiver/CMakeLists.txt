@@ -13,7 +13,8 @@ set(IDF_COMPONENTS
     esp_netif
     esp_wifi
     esp_timer
-    esp_hw_support)
+    esp_hw_support
+    esp_driver_uart)
 
 if(NOT DEFINED LF_MAIN)
   set(LF_MAIN "Main")
@@ -66,6 +67,7 @@ set(CVP_MONOCYPHER_DIR ${CVP_COMMON_DIR}/third_party/monocypher)
 target_sources(
   ${LF_MAIN_TARGET}
   PRIVATE ${CVP_COMMON_DIR}/packet.c
+          ${CVP_COMMON_DIR}/pi_link.c
           ${CVP_COMMON_DIR}/espnow_transport.c
           ${CVP_COMMON_DIR}/crypto.c
           ${CVP_COMMON_DIR}/crypto_metrics.c
@@ -101,6 +103,8 @@ target_link_libraries(
           idf::esp_netif
           idf::esp_wifi
           idf::esp_timer
-          idf::esp_hw_support)
+          idf::esp_hw_support
+          idf::esp_driver_uart
+          idf::hal)
 
 idf_build_executable(${LF_MAIN_TARGET})

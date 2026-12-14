@@ -287,7 +287,7 @@ These do **not** exercise the radio.
 
 ```text
 TX: TrajectorySource → PacketEncoder → Signer(+hw mode) → ESPNowSender
-RX: ESPNowReceiver → Verifier → PacketDecoder → TrajectoryOutput
+RX: ESPNowReceiver → Verifier → PacketDecoder → TrajectoryOutput + PololuLink (UART to the car)
 ```
 
 Wi-Fi callbacks only enqueue; crypto runs in LF reactions.

@@ -132,6 +132,9 @@ typedef struct {
   uint32_t gap_total; /* sum of missing sequence numbers observed */
 } CvpSeqTracker;
 
+/** Write a bare people payload (3 + 9 * count bytes). */
+CvpPacketStatus cvp_people_encode(const CvpPeople *people, uint8_t *buf, size_t cap, size_t *out_len);
+
 /** Parse a bare people payload (3 + 9 * count bytes, exact length). */
 CvpPacketStatus cvp_people_decode(const uint8_t *buf, size_t len, CvpPeople *out);
 

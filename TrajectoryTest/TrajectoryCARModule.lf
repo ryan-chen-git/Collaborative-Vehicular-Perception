@@ -37,17 +37,29 @@ preamble {=
     #define APPROACH_TIME 3.0f // threshold to begin slowdown
     #define COLLISION_HORIZON 3.0f // if the pedestrian enters in the next X seconds we stop
 
+    // Pedestrian data from the receiver ESP32
+    #define MAX_PEOPLE 18            // most that fit in one radio packet
+    #define PEOPLE_TIMEOUT MSEC(500) // no message for this long: pedestrians unknown
+
     typedef struct {
       float x;
       float y;
     } Vector2D;
 
+    // Metres and m/s in the taped road frame: x = 0 where the car starts,
+    // +x along the line it follows, and the line itself at y = 0.
     typedef struct {
-      bool valid;       // false when the producer loses the track
-      bool hasPosition; // required to start a track
       Vector2D position;
       Vector2D velocity;
     } PedestrianData;
+
+    // Everyone the radar currently tracks. count = 0 means nobody is there;
+    // known = false means the data stopped arriving, so we can't tell.
+    typedef struct {
+      bool known;
+      int count;
+      PedestrianData person[MAX_PEOPLE];
+    } PeopleData;
 
     static inline void advancePosition(Vector2D* position, Vector2D velocity, float seconds) {
       position->x += velocity.x * seconds;
@@ -93,6 +105,115 @@ preamble {=
     // timeMs, position, velocity, distance,
     // factor, (int)collision, stopTime, reason);}
 =}
+
+// Pedestrian data from the receiver ESP32: first step
+// Wiring: ESP32 IO16 (TX) -> GP29 (UART0 RX), GND -> GND. 115200 8N1, 3.3 V.
+// Message: A5 5A | 01 | length | payload | XOR of payload. The payload is little-endian:
+// frame u16, count u8, then per person id u8 and x, y, vx, vy as i16 in cm and cm/s.
+// Same format as communication/common/pi_link.h. The ESP32 has already checked the signature.
+reactor PeopleReceiver {
+  preamble {=
+    #include "hardware/gpio.h"
+    #include "hardware/irq.h"
+    #include "hardware/uart.h"
+
+    #define PEOPLE_UART uart0
+    #define PEOPLE_UART_IRQ UART0_IRQ
+    #define PEOPLE_RX_PIN 29
+    #define PEOPLE_BAUD 115200
+    #define RX_BUFFER_SIZE 512u // power of two
+
+    // The UART hardware only holds 32 bytes, less than a message with 3 people,
+    // so an interrupt moves bytes here as they arrive.
+    static volatile uint8_t rxBuffer[RX_BUFFER_SIZE];
+    static volatile uint32_t rxHead = 0; // written by the interrupt only
+    static volatile uint32_t rxTail = 0; // written by the reaction only
+
+    static void onPeopleRx(void) {
+      while (uart_is_readable(PEOPLE_UART)) {
+        uint8_t byte = (uint8_t)uart_getc(PEOPLE_UART);
+        if (rxHead - rxTail < RX_BUFFER_SIZE) { // if full, drop it: the check byte catches the gap
+          rxBuffer[rxHead % RX_BUFFER_SIZE] = byte;
+          rxHead++;
+        }
+      }
+    }
+
+    static float centiToUnit(const uint8_t* p) {
+      return (float)(int16_t)(uint16_t)(p[0] | (p[1] << 8)) / 100.0f;
+    }
+  =}
+
+  output people: PeopleData
+  timer poll(0, 10 msec)
+
+  state step: int = 0
+  state length: int = 0
+  state got: int = 0
+  state payload: uint8_t[165] // 3 + 9 * MAX_PEOPLE
+  state known: bool = false
+  state lastMessage: int64_t = 0
+
+  reaction(startup) {=
+    uart_init(PEOPLE_UART, PEOPLE_BAUD);
+    gpio_set_function(PEOPLE_RX_PIN, GPIO_FUNC_UART);
+    gpio_pull_up(PEOPLE_RX_PIN); // keeps the line quiet if the wire comes off
+    irq_set_exclusive_handler(PEOPLE_UART_IRQ, onPeopleRx);
+    irq_set_enabled(PEOPLE_UART_IRQ, true);
+    uart_set_irq_enables(PEOPLE_UART, true, false);
+  =}
+
+  reaction(poll) -> people {=
+    bool received = false;
+    while (rxTail != rxHead) {
+      uint8_t byte = rxBuffer[rxTail % RX_BUFFER_SIZE];
+      rxTail++;
+      int restart = (byte == 0xA5) ? 1 : 0; // a bad byte may start the next message
+      switch (self->step) {
+        case 0: self->step = restart; break;
+        case 1: self->step = (byte == 0x5A) ? 2 : restart; break;
+        case 2: self->step = (byte == 0x01) ? 3 : restart; break;
+        case 3:
+          self->length = byte;
+          self->got = 0;
+          self->step = (byte >= 3 && byte <= sizeof(self->payload) && (byte - 3) % 9 == 0) ? 4 : restart;
+          break;
+        case 4:
+          self->payload[self->got++] = byte;
+          if (self->got == self->length) self->step = 5;
+          break;
+        default: {
+          uint8_t check = 0;
+          for (int i = 0; i < self->length; i++) check ^= self->payload[i];
+          bool good = check == byte && 3 + 9 * self->payload[2] == self->length;
+          self->step = good ? 0 : restart;
+          if (!good) break;
+
+          PeopleData data = {.known = true, .count = self->payload[2]};
+          for (int k = 0; k < data.count; k++) {
+            const uint8_t* entry = &self->payload[3 + 9 * k];
+            data.person[k].position.x = centiToUnit(&entry[1]);
+            data.person[k].position.y = centiToUnit(&entry[3]);
+            data.person[k].velocity.x = centiToUnit(&entry[5]);
+            data.person[k].velocity.y = centiToUnit(&entry[7]);
+          }
+          lf_set(people, data); // if two arrived, the newest wins
+          received = true;
+        }
+      }
+    }
+
+    int64_t now = lf_time_logical_elapsed();
+    if (received) {
+      self->known = true;
+      self->lastMessage = now;
+    } else if (self->known && now - self->lastMessage > PEOPLE_TIMEOUT) {
+      self->known = false;
+      PeopleData lost = {.known = false};
+      lf_set(people, lost);
+    }
+  =}
+}
 
 // Encoder-based position and velocity: second step
 reactor VehicleTracking {
@@ -160,38 +281,24 @@ reactor VehicleTracking {
 
 // Collision prediction and velocity restriction: third step
 reactor TrajectoryPredictor {
-  input pedestrian: PedestrianData
+  input people: PeopleData
   input vehiclePosition: float
   input vehicleVelocity: float
   output velocityFactor: float
 
-  state expectedPosition: Vector2D = {= {0.0f, 0.0f} =}
-  state pedestrianVelocity: Vector2D = {= {0.0f, 0.0f} =}
-  state pedestrianUpdateTime: int64_t = 0
+  state lastPeople: PeopleData // known = false until the first message
+  state peopleTime: int64_t = 0
   state previousVelocity: float = 0.0
-  state pedestrianDetected: bool = false
   state collision: bool = false
   state stopTime: float = 0.0
 
-  reaction(pedestrian) {=
-    PedestrianData sample = pedestrian->value;
-    if (!sample.valid) {
-      self->pedestrianDetected = false;
-      return;
-    }
-
-    int64_t now = lf_time_logical_elapsed();
-    if (sample.hasPosition) {
-      self->expectedPosition = sample.position;
-    } else if (self->pedestrianDetected) {
-      float elapsed = (float)(now - self->pedestrianUpdateTime) / (float)SEC(1);
-      advancePosition(&self->expectedPosition, self->pedestrianVelocity, elapsed);
+  reaction(people) {=
+    if (people->value.known) {
+      self->lastPeople = people->value;
+      self->peopleTime = lf_time_logical_elapsed();
     } else {
-      return;
+      self->lastPeople.known = false; // keep projecting the last people we knew about
     }
-    self->pedestrianVelocity = sample.velocity;
-    self->pedestrianUpdateTime = now;
-    self->pedestrianDetected = true;
   =}
 
   reaction(vehiclePosition, vehicleVelocity) -> velocityFactor {=
@@ -202,17 +309,19 @@ reactor TrajectoryPredictor {
 
     float factor = -1.0f;
     bool shouldStop = false;
-    if (self->pedestrianDetected) {
-      Vector2D pedestrianPosition = self->expectedPosition;
-      Vector2D pedestrianVelocity = self->pedestrianVelocity;
-      float elapsed = (float)(lf_time_logical_elapsed() - self->pedestrianUpdateTime) / (float)SEC(1);
+    float elapsed = (float)(lf_time_logical_elapsed() - self->peopleTime) / (float)SEC(1);
+    // Any one person can stop the car; otherwise the slowest factor wins.
+    for (int k = 0; k < self->lastPeople.count && !shouldStop; k++) {
+      Vector2D pedestrianPosition = self->lastPeople.person[k].position;
+      Vector2D pedestrianVelocity = self->lastPeople.person[k].velocity;
       advancePosition(&pedestrianPosition, pedestrianVelocity, elapsed);
 
+      float personFactor = -1.0f;
       float distance = pedestrianPosition.x - vehiclePosition->value;
       float y = pedestrianPosition.y;
       if (fabsf(y) <= Y_BUFFER && distance >= -X_BUFFER) {
         shouldStop = distance <= LANE_STOP_DISTANCE;
-        factor = 1.0f; // The robot maps this to caution motor power.
+        personFactor = 1.0f; // The robot maps this to caution motor power.
       } else {
         shouldStop = predictedCollision(distance, velocity, pedestrianVelocity.x,
                                         y, pedestrianVelocity.y);
@@ -221,12 +330,23 @@ reactor TrajectoryPredictor {
                                           y, pedestrianVelocity.y);
         }
         if (distance >= -X_BUFFER) {
-          factor = 1.0f;
-          if (y < -Y_BUFFER && pedestrianVelocity.y > 0.0f) {
-            factor = fminf((-Y_BUFFER - y) / (pedestrianVelocity.y * APPROACH_TIME), 1.0f);
+          personFactor = 1.0f;
+          // The radar sees both sides of the road, so people can approach from either.
+          float closingSpeed = (y < 0.0f) ? pedestrianVelocity.y : -pedestrianVelocity.y;
+          if (fabsf(y) > Y_BUFFER && closingSpeed > 0.0f) {
+            personFactor = fminf((fabsf(y) - Y_BUFFER) / (closingSpeed * APPROACH_TIME), 1.0f);
           }
         }
       }
+      if (personFactor >= 0.0f && (factor < 0.0f || personFactor < factor)) {
+        factor = personFactor;
+      }
+    }
+
+    // No recent data: never go faster than caution, and don't start moving again.
+    if (!self->lastPeople.known) {
+      if (factor < 0.0f) factor = 1.0f;
+      if (self->collision) shouldStop = true;
     }
 
     if (shouldStop) {
@@ -344,12 +464,15 @@ reactor Robot(calibrationTime: time = 10 sec) {
 
 // Instantiate and connect all reactors: as you go / final step
 main reactor {
+  receiver = new PeopleReceiver()
   tracker = new VehicleTracking()
   predictor = new TrajectoryPredictor()
   robot = new Robot()
 
   robot.initialize -> tracker.initialize
   tracker.ready -> robot.ready
+
+  receiver.people -> predictor.people
 
   tracker.position -> predictor.vehiclePosition
   tracker.velocity -> predictor.vehicleVelocity

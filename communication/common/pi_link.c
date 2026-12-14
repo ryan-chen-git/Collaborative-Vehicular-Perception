@@ -67,6 +67,24 @@ bool cvp_pi_parser_push(CvpPiParser *p, uint8_t byte, CvpPeople *out) {
   }
 }
 
+size_t cvp_pi_message_encode(const CvpPeople *people, uint8_t *buf, size_t cap) {
+  size_t n = 0;
+  if (buf == NULL || cap < CVP_PI_WRAPPER_SIZE ||
+      cvp_people_encode(people, buf + 4, cap - CVP_PI_WRAPPER_SIZE, &n) != CVP_OK) {
+    return 0;
+  }
+  buf[0] = CVP_PI_SYNC0;
+  buf[1] = CVP_PI_SYNC1;
+  buf[2] = CVP_PI_VERSION;
+  buf[3] = (uint8_t)n;
+  uint8_t x = 0;
+  for (size_t i = 0; i < n; i++) {
+    x ^= buf[4 + i];
+  }
+  buf[4 + n] = x;
+  return n + CVP_PI_WRAPPER_SIZE;
+}
+
 #if defined(ESP_PLATFORM)
 /* Bounds one poll so a babbling host cannot starve the other reactions. */
 #define CVP_PI_MAX_BYTES_PER_POLL 1024
