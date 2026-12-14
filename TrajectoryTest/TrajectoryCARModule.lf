@@ -1,0 +1,358 @@
+target C {
+  platform: {
+    name: "rp2040",
+    board: "pololu_3pi_2040_robot"
+  },
+  single-threaded: true
+}
+
+import Display from "lib/Display.lf"
+import Motors from "lib/Motors.lf"
+import Line from "lib/Line.lf"
+import Encoders from "lib/Encoders.lf"
+
+preamble {=
+    #include <stdio.h>
+    #include <stdint.h>
+    #include <stdlib.h>
+    #include <stdbool.h>
+    #include <math.h>
+
+    #define VEHICLE_DT 0.02f
+    // Empirically calibrated encoder conversion
+    #define METERS_PER_COUNT 0.0002849744f
+
+    // Calibrated motor powers
+    #define LEFT_POWER  0.1500f
+    #define RIGHT_POWER 0.1506f
+    #define CAUTION_LEFT 0.08f
+    #define CAUTION_RIGHT 0.0803f
+    #define STEERING 0.04f
+
+    // Trajectory prediction constants
+    #define X_BUFFER 0.1008f
+    #define Y_BUFFER 0.1008f
+    #define LANE_STOP_DISTANCE 0.25f // Longitudinal separation in meters
+    #define CLEARANCE_TIME 3.0f // 3 seconds of no pedestrian for car to start again
+    #define APPROACH_TIME 3.0f // threshold to begin slowdown
+    #define COLLISION_HORIZON 3.0f // if the pedestrian enters in the next X seconds we stop
+
+    typedef struct {
+      float x;
+      float y;
+    } Vector2D;
+
+    typedef struct {
+      bool valid;       // false when the producer loses the track
+      bool hasPosition; // required to start a track
+      Vector2D position;
+      Vector2D velocity;
+    } PedestrianData;
+
+    static inline void advancePosition(Vector2D* position, Vector2D velocity, float seconds) {
+      position->x += velocity.x * seconds;
+      position->y += velocity.y * seconds;
+    }
+
+    static inline bool onBlack(int value) {
+      return value >= 850 && value <= 1000;
+    }
+
+    static inline bool predictedCollision(float distance, float velocity, float vpx, float yp, float vp) {
+      float relativeVelocity = velocity - vpx;
+      float tEnter = 0.0f;
+      float tExit = COLLISION_HORIZON;
+
+      if (relativeVelocity != 0.0f) {
+        float t1 = (distance - X_BUFFER) / relativeVelocity;
+        float t2 = (distance + X_BUFFER) / relativeVelocity;
+        tEnter = fmaxf(fminf(t1, t2), 0.0f);
+        tExit = fminf(fmaxf(t1, t2), COLLISION_HORIZON);
+        if (tEnter > tExit) return false;
+      } else if (fabsf(distance) > X_BUFFER) {
+        return false;
+      }
+      float yEnter = yp + tEnter * vp;
+      float yExit = yp + tExit * vp;
+      return fminf(yEnter, yExit) <= Y_BUFFER && fmaxf(yEnter, yExit) >= -Y_BUFFER;
+    }
+
+    // //print for testing
+    // static inline void printPrediction(
+    // long long timeMs,
+    // float position,
+    // float velocity,
+    // float distance,
+    // float factor,
+    // bool collision,
+    // float stopTime,
+    // const char* reason) {
+
+    // printf("[PREDICTION] t=%lldms X=%.4f V=%.4f D=%.4f "
+    // "Factor=%.3f Collision=%d Clear=%.2f %s\n",
+    // timeMs, position, velocity, distance,
+    // factor, (int)collision, stopTime, reason);}
+=}
+
+// Encoder-based position and velocity: second step
+reactor VehicleTracking {
+  input initialize: bool              // so encoders don't start before line sensor calibration :P
+  output position: float
+  output velocity: float
+  output ready: bool
+
+  encoders = new Encoders()
+  timer sample(0, 20 msec)
+
+  state enabled: bool = false
+  state zeroed: bool = false
+  state previousLeft: int32_t = 0
+  state previousRight: int32_t = 0
+  state vehiclePosition: float = 0.0  // in meters
+  state vehicleVelocity: float = 0.0  // in meters per second
+
+  reaction(initialize) {=
+    if (initialize->value && !self->enabled) {
+      self->enabled = true;
+    }
+  =}
+
+  reaction(sample) -> encoders.trigger {=
+    if (!self->enabled) {
+      return;
+    }
+    lf_set(encoders.trigger, true);
+  =}
+
+  reaction(encoders.left, encoders.right) -> position, velocity, ready {=
+    int32_t left = encoders.left->value;
+    int32_t right = encoders.right->value;
+
+    // Establish initial encoder reference
+    if (!self->zeroed) {
+      self->previousLeft = left;
+      self->previousRight = right;
+      self->zeroed = true;
+
+      lf_set(position, 0.0f);
+      lf_set(velocity, 0.0f);
+      lf_set(ready, true);
+      return;
+    }
+
+    int32_t deltaLeft = left - self->previousLeft;
+    int32_t deltaRight = right - self->previousRight;
+
+    float distanceLeft = deltaLeft * METERS_PER_COUNT;
+    float distanceRight = deltaRight * METERS_PER_COUNT;
+    float displacement = (distanceLeft + distanceRight) / 2.0f;
+
+    self->vehiclePosition += displacement;
+    self->vehicleVelocity = displacement / VEHICLE_DT;
+
+    self->previousLeft = left;
+    self->previousRight = right;
+
+    lf_set(position, self->vehiclePosition);
+    lf_set(velocity, self->vehicleVelocity);
+  =}
+}
+
+// Collision prediction and velocity restriction: third step
+reactor TrajectoryPredictor {
+  input pedestrian: PedestrianData
+  input vehiclePosition: float
+  input vehicleVelocity: float
+  output velocityFactor: float
+
+  state expectedPosition: Vector2D = {= {0.0f, 0.0f} =}
+  state pedestrianVelocity: Vector2D = {= {0.0f, 0.0f} =}
+  state pedestrianUpdateTime: int64_t = 0
+  state previousVelocity: float = 0.0
+  state pedestrianDetected: bool = false
+  state collision: bool = false
+  state stopTime: float = 0.0
+
+  reaction(pedestrian) {=
+    PedestrianData sample = pedestrian->value;
+    if (!sample.valid) {
+      self->pedestrianDetected = false;
+      return;
+    }
+
+    int64_t now = lf_time_logical_elapsed();
+    if (sample.hasPosition) {
+      self->expectedPosition = sample.position;
+    } else if (self->pedestrianDetected) {
+      float elapsed = (float)(now - self->pedestrianUpdateTime) / (float)SEC(1);
+      advancePosition(&self->expectedPosition, self->pedestrianVelocity, elapsed);
+    } else {
+      return;
+    }
+    self->pedestrianVelocity = sample.velocity;
+    self->pedestrianUpdateTime = now;
+    self->pedestrianDetected = true;
+  =}
+
+  reaction(vehiclePosition, vehicleVelocity) -> velocityFactor {=
+    float velocity = vehicleVelocity->value;
+    if (!self->collision && velocity > 0.0f) {
+      self->previousVelocity = velocity;
+    }
+
+    float factor = -1.0f;
+    bool shouldStop = false;
+    if (self->pedestrianDetected) {
+      Vector2D pedestrianPosition = self->expectedPosition;
+      Vector2D pedestrianVelocity = self->pedestrianVelocity;
+      float elapsed = (float)(lf_time_logical_elapsed() - self->pedestrianUpdateTime) / (float)SEC(1);
+      advancePosition(&pedestrianPosition, pedestrianVelocity, elapsed);
+
+      float distance = pedestrianPosition.x - vehiclePosition->value;
+      float y = pedestrianPosition.y;
+      if (fabsf(y) <= Y_BUFFER && distance >= -X_BUFFER) {
+        shouldStop = distance <= LANE_STOP_DISTANCE;
+        factor = 1.0f; // The robot maps this to caution motor power.
+      } else {
+        shouldStop = predictedCollision(distance, velocity, pedestrianVelocity.x,
+                                        y, pedestrianVelocity.y);
+        if (self->collision && !shouldStop) {
+          shouldStop = predictedCollision(distance, self->previousVelocity, pedestrianVelocity.x,
+                                          y, pedestrianVelocity.y);
+        }
+        if (distance >= -X_BUFFER) {
+          factor = 1.0f;
+          if (y < -Y_BUFFER && pedestrianVelocity.y > 0.0f) {
+            factor = fminf((-Y_BUFFER - y) / (pedestrianVelocity.y * APPROACH_TIME), 1.0f);
+          }
+        }
+      }
+    }
+
+    if (shouldStop) {
+      self->collision = true;
+      self->stopTime = 0.0f;
+      lf_set(velocityFactor, 0.0f);
+      return;
+    }
+
+    if (self->collision) {
+      self->stopTime += VEHICLE_DT;
+      if (self->stopTime < CLEARANCE_TIME) {
+        lf_set(velocityFactor, 0.0f);
+        return;
+      }
+      self->collision = false;
+      self->stopTime = 0.0f;
+    }
+
+    lf_set(velocityFactor, factor);
+  =}
+}
+
+// State machine and motor control: fourth step
+reactor Robot(calibrationTime: time = 10 sec) {
+  input ready: bool
+  input velocityFactor: float
+  output initialize: bool
+
+  timer t(0, 20 msec)
+  display = new Display()
+  motor = new Motors()
+  sensors = new Line()
+
+  state radarActivated: bool = false  // again temp for the way my test model is set up :P
+  state speedFactor: float = -1.0
+  state currLeft: float = {= LEFT_POWER =}
+  state currRight: float = {= RIGHT_POWER =}
+
+  reaction(t) -> sensors.trigger {=
+    lf_set(sensors.trigger, true);
+  =}
+
+  reaction(velocityFactor) {=
+    self->speedFactor = velocityFactor->value;
+
+    if (self->speedFactor < 0.0f) {
+      self->currLeft = LEFT_POWER;
+      self->currRight = RIGHT_POWER;
+    } else {
+      self->currLeft = CAUTION_LEFT * self->speedFactor;
+      self->currRight = CAUTION_RIGHT * self->speedFactor;
+    }
+  =}
+
+  initial mode STARTUP {
+    timer endCalibration(calibrationTime)
+    reaction(startup) -> display.line0, display.line1, motor.leftPower, motor.rightPower {=
+      lf_set(display.line0, "CALBRATING!");
+      lf_set(display.line1, "Sweep light/dark");
+      lf_set(motor.leftPower, 0.0f);
+      lf_set(motor.rightPower, 0.0f);
+    =}
+
+    reaction(endCalibration) -> sensors.calibrate, display.line1, reset(INITIALIZING) {=
+      lf_set(sensors.calibrate, false);
+      lf_set(display.line1, "");
+      lf_set_mode(INITIALIZING);
+    =}
+  }
+
+  mode INITIALIZING {
+    reaction(startup) -> initialize, display.line0 {=
+      lf_set(display.line0, "INITIALIZING TRACKER");
+      lf_set(initialize, true);
+    =}
+
+    reaction(ready) -> reset(DRIVING), motor.leftPower, motor.rightPower {=
+      if (ready->value) {
+        lf_set_mode(DRIVING);
+        lf_set(motor.leftPower, self->currLeft);
+        lf_set(motor.rightPower, self->currRight);
+      }
+    =}
+  }
+
+  mode DRIVING {
+    reaction(sensors.reflect) -> display.line0, motor.leftPower, motor.rightPower {=
+      bool left = onBlack(sensors.reflect->value[0]);
+      bool right = onBlack(sensors.reflect->value[4]);
+
+      float scale = self->currLeft / LEFT_POWER;
+      float correction = STEERING * scale * ((int)right - (int)left);
+
+      float leftPower = self->currLeft + correction;
+      float rightPower = self->currRight - correction;
+
+      lf_set(motor.leftPower, leftPower);
+      lf_set(motor.rightPower, rightPower);
+      // Print for Testing
+      // printf("[MOTOR] t=%lldms Factor=%.3f L=%.5f R=%.5f " "Correction=%.5f Sensors=%d,%d\n",
+      //   (long long)(lf_time_logical_elapsed() / MSEC(1)),
+      //   self->speedFactor, leftPower, rightPower, correction, (int)left, (int)right);
+
+      if (self->speedFactor == 0.0f) {
+        lf_set(display.line0, "STOPPED");
+      } else if (self->speedFactor < 0.0f) {
+        lf_set(display.line0, "DRIVING");
+      } else {
+        lf_set(display.line0, "CAUTION");
+      }
+    =}
+  }
+}
+
+// Instantiate and connect all reactors: as you go / final step
+main reactor {
+  tracker = new VehicleTracking()
+  predictor = new TrajectoryPredictor()
+  robot = new Robot()
+
+  robot.initialize -> tracker.initialize
+  tracker.ready -> robot.ready
+
+  tracker.position -> predictor.vehiclePosition
+  tracker.velocity -> predictor.vehicleVelocity
+
+  predictor.velocityFactor -> robot.velocityFactor after 0
+}
