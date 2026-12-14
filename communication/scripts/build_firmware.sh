@@ -7,7 +7,7 @@
 # Hardware test modes (TX only):
 #   CVP_ENABLE_HW_TEST_MODES=1 CVP_HW_TEST_MODE=TAMPER_PAYLOAD ./scripts/build_firmware.sh transmitter
 #
-# Transmitter input (TX only): SIM (default) simulates one pedestrian, PI reads the
+# Transmitter input (TX only): SIM (default) simulates four pedestrians, PI reads the
 # Raspberry Pi's messages from the board's USB port:
 #   CVP_TX_SOURCE=PI ./scripts/build_firmware.sh transmitter
 set -euo pipefail

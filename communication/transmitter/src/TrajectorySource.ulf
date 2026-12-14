@@ -2,8 +2,12 @@
  * Source of the people list the transmitter signs and broadcasts.
  *
  * Chosen at build time with CVP_TX_SOURCE (see scripts/build_firmware.sh):
- *   SIM (default)  One simulated pedestrian every 100 ms, the same on every run,
- *                  so TX/RX logs are comparable. No radar or Raspberry Pi needed.
+ *   SIM (default)  Four simulated pedestrians, IDs 1 to 4, every 100 ms, crossing
+ *                  the car's line side by side at 10 cm/s, over and over. Every
+ *                  value follows from the ID and frame number, so a receiver can
+ *                  check it:
+ *                    x = 100 * id, y = frame % 200 - 100, vx = 0, vy = 10  (cm, cm/s)
+ *                  scripts/read_receiver.py does that check.
  *   PI             Messages from the Raspberry Pi over USB (common/pi_link.h),
  *                  one packet per message, including "nobody tracked" ones.
  *                  Sends nothing while the Pi is silent, so the robot can tell
@@ -13,7 +17,6 @@ preamble {=
   #include <stdio.h>
   #include <string.h>
   #include <inttypes.h>
-  #include <math.h>
   #include "packet.h"
   #include "pi_link.h"
   #include "espnow_transport.h"
@@ -25,8 +28,7 @@ preamble {=
   #endif
 
   #define CVP_TX_SENDER_ID 1
-  #define CVP_SIM_PEDESTRIAN_ID 1
-  #define CVP_SIM_DT 0.1f
+  #define CVP_SIM_PEOPLE 4u
   #define CVP_SIM_TICKS 10u          /* 10 ms ticks per simulated packet */
   #define CVP_PI_LINK_TIMEOUT_MS 500u
 =}
@@ -40,8 +42,6 @@ reactor TrajectorySource {
   state started: bool = false
 
   state sim_ticks: uint32_t = 0
-  state sim_y: float = 0
-  state sim_vy: float = 0
 
   state parser: CvpPiParser
   state pi_up: bool = false
@@ -54,9 +54,6 @@ reactor TrajectorySource {
     }
     self->session_id = sess;
 
-    /* Fixed initial state (deterministic HW test trajectory). */
-    self->sim_y = -0.30f;
-    self->sim_vy = 0.10f;
     memset(&self->parser, 0, sizeof(self->parser));
     self->started = true;
     printf("CVP side=TX event=BOOT sess=%" PRIu32 " sender=%u source=%s\n", self->session_id,
@@ -92,22 +89,16 @@ reactor TrajectorySource {
       if (self->sim_ticks++ % CVP_SIM_TICKS != 0u) {
         return;
       }
-      /* Constant velocity with a deterministic speed-up every 10th packet. */
-      const float ay = ((self->sequence % 10u) == 9u) ? 0.05f : 0.0f;
-      self->sim_y += self->sim_vy * CVP_SIM_DT + 0.5f * ay * CVP_SIM_DT * CVP_SIM_DT;
-      self->sim_vy += ay * CVP_SIM_DT;
-
-      pkt.people.frame = (uint16_t)(self->sequence + 1u); /* 100 ms apart here, not 55 */
-      pkt.people.count = 1;
-      pkt.people.person[0].id = CVP_SIM_PEDESTRIAN_ID;
-      pkt.people.person[0].x_cm = 254;
-      /* Wrap before int16 overflows (minutes into a run: the pedestrian keeps speeding up). */
-      if (self->sim_y > 300.0f) {
-        self->sim_y = -0.30f;
-        self->sim_vy = 0.10f;
+      const uint16_t frame = (uint16_t)(self->sequence + 1u); /* 100 ms apart here, not 55 */
+      pkt.people.frame = frame;
+      pkt.people.count = CVP_SIM_PEOPLE;
+      for (uint8_t k = 0; k < CVP_SIM_PEOPLE; k++) {
+        pkt.people.person[k].id = (uint8_t)(k + 1u);
+        pkt.people.person[k].x_cm = (int16_t)(100 * (k + 1));
+        pkt.people.person[k].y_cm = (int16_t)((int)(frame % 200u) - 100);
+        pkt.people.person[k].vx_cms = 0;
+        pkt.people.person[k].vy_cms = 10;
       }
-      pkt.people.person[0].y_cm = (int16_t)lroundf(self->sim_y * 100.0f);
-      pkt.people.person[0].vy_cms = (int16_t)lroundf(self->sim_vy * 100.0f);
     }
 
     self->sequence++;

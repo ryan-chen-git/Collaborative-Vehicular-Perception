@@ -78,6 +78,10 @@ target_sources(
 
 target_include_directories(${LF_MAIN_TARGET} PRIVATE ${CVP_COMMON_DIR} ${CVP_KEYS_DIR})
 
+# ESP-IDF only sets this for its own components. Without it, common/*.c silently
+# builds its desktop test stubs: a session_id that never advances and no Pi input.
+target_compile_definitions(${LF_MAIN_TARGET} PRIVATE ESP_PLATFORM=1)
+
 if(CVP_ALLOW_DEV_KEYS)
   target_compile_definitions(${LF_MAIN_TARGET} PRIVATE CVP_ALLOW_DEV_KEYS=1)
   message(WARNING "CVP_ALLOW_DEV_KEYS=ON — DEV-ONLY trusted keys may be linked (lab only)")

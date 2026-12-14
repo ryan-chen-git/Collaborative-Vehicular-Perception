@@ -26,7 +26,7 @@ With `CVP_TX_SOURCE=PI`, `TrajectorySource` reads the Pi-to-ESP32 message format
 (v1) from the board's USB serial port: `A5 5A | 01 | length | payload | XOR check`.
 `common/pi_link.c` removes that wrapper. One valid message produces one signed
 packet, including messages with nobody in them. Nothing is sent while the Pi is
-silent. The default, `SIM`, simulates one pedestrian every 100 ms.
+silent. The default, `SIM`, simulates four pedestrians every 100 ms.
 
 The XOR check only catches corruption. Signing starts on the transmitting ESP32,
 so the Pi and its USB cable are trusted.

@@ -91,7 +91,7 @@ Images:
 
 ### Transmitter input (TX only)
 
-By default the transmitter simulates one pedestrian, which is what the tests below use.
+By default the transmitter simulates four pedestrians, which is what the tests below use.
 To send what the Raspberry Pi provides over USB instead:
 
 ```bash
@@ -171,9 +171,9 @@ python "$IDF_PATH/tools/idf_monitor.py" -p "$RX_PORT" -b 115200 \
 Structured lines begin with `CVP` and are parseable by the analyzer, e.g.:
 
 ```text
-CVP side=TX event=TX_PKT sess=3 seq=10 t_ms=1234 size=96 sign_us=8100 mode=NORMAL result=SENT reason=none frame=10 count=1 people=1:254:-21:0:10
-CVP side=RX event=AUTH sess=3 seq=10 t_ms=1234 size=96 verify_us=23000 result=ACCEPT reason=none ...
-CVP side=RX event=TRAJ sess=3 seq=10 ... frame=10 count=1 people=1:254:-21:0:10
+CVP side=TX event=TX_PKT sess=3 seq=10 t_ms=1234 size=123 sign_us=8100 mode=NORMAL result=SENT reason=none frame=10 count=4 people=1:100:-90:0:10;2:200:-90:0:10;3:300:-90:0:10;4:400:-90:0:10
+CVP side=RX event=AUTH sess=3 seq=10 t_ms=1234 size=123 verify_us=23000 result=ACCEPT reason=none ...
+CVP side=RX event=TRAJ sess=3 seq=10 ... frame=10 count=4 people=1:100:-90:0:10;2:200:-90:0:10;3:300:-90:0:10;4:400:-90:0:10
 CVP side=RX event=PEOPLE_STATE status=unknown age_ms=512
 ```
 
@@ -181,6 +181,14 @@ CVP side=RX event=PEOPLE_STATE status=unknown age_ms=512
 Fields include session, sequence, timestamp, packet size, sign/verify latency (µs), auth result, rejection reason, trajectory, and RX overflow / replay counters.
 
 **Do not** treat `t_ms` differences between TX and RX as one-way latency (clocks are boot-relative and unsynchronized).
+
+To check the default `SIM` trajectory on the receiver's computer, with the port closed elsewhere:
+
+```bash
+python3 communication/scripts/read_receiver.py PORT
+```
+
+Every packet must list people 1 to 4 with x = 100 × ID, y = frame mod 200 − 100, vx = 0, vy = 10 (cm and cm/s).
 
 With the default `SIM` input, trajectory data is **deterministic** at **100 ms** intervals (no radar / Pi / robot required).
 
