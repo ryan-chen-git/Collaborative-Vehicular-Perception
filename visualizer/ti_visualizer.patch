@@ -1,0 +1,73 @@
+diff -ruN a/common/Common_Tabs/plot_3d.py b/common/Common_Tabs/plot_3d.py
+--- a/common/Common_Tabs/plot_3d.py	2026-12-15 02:09:20.434033942 -0800
++++ b/common/Common_Tabs/plot_3d.py	2026-12-15 02:09:20.471377694 -0800
+@@ -57,6 +57,9 @@
+         # Create the background grid
+         gz = gl.GLGridItem()
+         self.plot_3d.addItem(gz)
++        # cvp-radar change: our road and the radar's box
++        import cvp_scene
++        cvp_scene.add(self.plot_3d)
+ 
+         # Create scatter plot for point cloud
+         self.scatter = gl.GLScatterPlotItem(size=5)
+@@ -90,6 +93,9 @@
+         verts[1,2,:] = [evmSizeX, 0, -evmSizeZ]
+         self.evmBox = gl.GLMeshItem(vertexes=verts,smooth=False,drawEdges=True,edgeColor=pg.glColor('r'),drawFaces=False)
+         self.plot_3d.addItem(self.evmBox)
++        # cvp-radar change: show the radar at its real height before a cfg's sensorPosition moves it there anyway
++        import cvp_scene
++        self.evmBox.translate(0, 0, cvp_scene.RADAR_HEIGHT)
+ 
+         # Initialize other elements
+         self.boundaryBoxViz = []
+diff -ruN a/common/gui_core.py b/common/gui_core.py
+--- a/common/gui_core.py	2026-12-15 02:09:20.153646192 -0800
++++ b/common/gui_core.py	2026-12-15 02:09:20.211371839 -0800
+@@ -1103,12 +1103,12 @@
+         self.parseTimer.setSingleShot(False)
+         self.parseTimer.timeout.connect(self.parseData)
+         try:
++            uart = cliCom.text()
++            data = dataCom.text()
+             if os.name == "nt":
+-                uart = "COM" + cliCom.text()
+-                data = "COM" + dataCom.text()
+-            else:
+-                uart = cliCom.text()
+-                data = dataCom.text()
++                # cvp-radar change: a network address like socket://192.168.137.62:5000 is used as it is
++                uart = uart if "://" in uart else "COM" + uart
++                data = data if "://" in data else "COM" + data
+             if DEVICE_DEMO_DICT[self.device]["isxWRx843"] or DEVICE_DEMO_DICT[self.device]["isxWRLx844"]:  # If using x843 device
+                 self.parser.connectComPorts(uart, data, BaudRatesManager.getInputBaudRate(), BaudRatesManager.getOutputBaudRate())
+             else:  # If not x843 device then defer to x432 device
+diff -ruN a/common/gui_parser.py b/common/gui_parser.py
+--- a/common/gui_parser.py	2026-12-15 02:09:20.247108776 -0800
++++ b/common/gui_parser.py	2026-12-15 02:09:20.283681091 -0800
+@@ -285,8 +285,9 @@
+     # Connect to com ports
+     # Call this function to connect to the comport. This takes arguments self (intrinsic), cliCom, and dataCom. No return, but sets internal variables in the parser object.
+     def connectComPorts(self, cliCom, dataCom, cliBaud, dataBaud):
+-        self.cliCom = serial.Serial(cliCom, cliBaud, parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE, timeout=0.6)
+-        self.dataCom = serial.Serial(dataCom, dataBaud, parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE, timeout=0.6)
++        # cvp-radar change: serial_for_url also takes socket://host:port, so the radar can be on the Pi
++        self.cliCom = serial.serial_for_url(cliCom, baudrate=cliBaud, parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE, timeout=0.6)
++        self.dataCom = serial.serial_for_url(dataCom, baudrate=dataBaud, parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE, timeout=0.6)
+         self.dataCom.reset_output_buffer()
+         log.info('Connected')
+         
+diff -ruN a/common/gui_threads.py b/common/gui_threads.py
+--- a/common/gui_threads.py	2026-12-15 02:09:20.320253406 -0800
++++ b/common/gui_threads.py	2026-12-15 02:09:20.352762130 -0800
+@@ -153,7 +153,9 @@
+                 self.ellipsoids.append(mesh)
+ 
+         track = self.ellipsoids[tid]
+-        mesh = getBoxLinesCoords(x,y,z)
++        # cvp-radar change: the tracked point is where the radar sees the upper body, so instead of a box centered
++        # on it (which floats) i draw a person-sized box standing on the floor under it
++        mesh = getBoxLines(x - 0.25, y - 0.25, 0, x + 0.25, y + 0.25, 1.7)
+         track.setData(pos=mesh,color=trackColor,width=2,antialias=True,mode='lines')
+         track.setVisible(True)
+ 
