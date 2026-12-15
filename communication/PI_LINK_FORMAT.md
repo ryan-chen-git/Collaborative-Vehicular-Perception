@@ -112,9 +112,8 @@ The transmitter's parser for the wrapper is `communication/common/pi_link.c`.
 Decided:
 
 - This layout is the one the transmitter firmware implements; no other layout is in use.
-- Road frame: origin at the start of the track on the road's center line, x along the road, y across it. The radar's position in that frame is `RADAR_AT` in `radar-pi/run.py`.
+- Road frame: origin at the start of the track on the road's center line, x along the road, y across it, positive to the left. The driving and trajectory code use the same signs. The radar's position in that frame is `RADAR_AT` in `radar-pi/run.py`.
 
 Open:
 
-- y positive to the left is the usual right-handed choice. The driving and trajectory code must use the same sign.
 - More fields per person (for example height, track confidence, or moving/stopped) would mean version 2 on both sides.
