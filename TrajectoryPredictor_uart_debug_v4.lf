@@ -41,8 +41,8 @@ preamble {=
     // Pedestrian data from the receiver ESP32
     #define MAX_PEOPLE 18            // most that fit in one radio packet
     #define PEOPLE_TIMEOUT MSEC(500) // no message for this long: pedestrians unknown
-    #define ALLOW_NO_RADAR_AT_STARTUP true // Controlled bench tests only; false for radar-required operation
-    #define BENCH_MOTORS_DISABLED true // Keep wheels stationary while debugging UART. Set false only for controlled track tests.
+    #define ALLOW_NO_RADAR_AT_STARTUP false // Controlled bench tests only; false for radar-required operation
+    #define BENCH_MOTORS_DISABLED false // Keep wheels stationary while debugging UART. Set false only for controlled track tests.
 
     typedef struct {
       float x;
@@ -76,6 +76,8 @@ preamble {=
       uint8_t errorExpected;
       uint8_t captureCount;
       uint8_t capture[40];
+      uint32_t boots;   // times the ESP32's power-on text ("ESP-ROM...") was seen
+      uint32_t quietMs; // time since the last byte arrived
     } RxDiagnostics;
 
     static inline void advancePosition(Vector2D* position, Vector2D velocity, float seconds) {
@@ -181,6 +183,9 @@ reactor PeopleReceiver {
   state rejectedPackets: uint32_t = 0
   state lastByte: uint8_t = 0
   state trace: RxDiagnostics
+  state bootMatch: int = 0
+  state lastByteTime: int64_t = 0
+  state captureTime: int64_t = 0
 
   reaction(startup) {=
     uart_init(PEOPLE_UART, PEOPLE_BAUD);
@@ -195,10 +200,27 @@ reactor PeopleReceiver {
 
   reaction(poll) -> people, diagnostics {=
     bool received = false;
+    int64_t now = lf_time_logical_elapsed();
+    // Take a fresh raw sample once the screen has had time to page through the last one.
+    if (now - self->captureTime > SEC(18)) {
+      self->captureTime = now;
+      self->trace.captureCount = 0;
+    }
     while (rxTail != rxHead) {
       uint8_t byte = rxBuffer[rxTail % RX_BUFFER_SIZE];
       rxTail++;
       self->lastByte = byte;
+      self->lastByteTime = now;
+      // The ESP32 prints about 230 bytes of text on this wire whenever it powers on.
+      // It is not a packet, and the parser skips it; repeats mean it keeps restarting.
+      if (byte == (uint8_t)"ESP-ROM"[self->bootMatch]) {
+        if (++self->bootMatch == 7) {
+          self->trace.boots++;
+          self->bootMatch = 0;
+        }
+      } else {
+        self->bootMatch = (byte == 'E') ? 1 : 0;
+      }
       if (self->trace.captureCount < sizeof(self->trace.capture)) {
         self->trace.capture[self->trace.captureCount++] = byte;
       }
@@ -266,7 +288,6 @@ reactor PeopleReceiver {
       }
     }
 
-    int64_t now = lf_time_logical_elapsed();
     if (received) {
       self->known = true;
       self->lastMessage = now;
@@ -286,6 +307,7 @@ reactor PeopleReceiver {
       stats.rejected = self->rejectedPackets;
       stats.lastByte = self->lastByte;
       stats.parserStep = self->step;
+      stats.quietMs = (uint32_t)((now - self->lastByteTime) / MSEC(1));
       lf_set(diagnostics, stats);
     }
   =}
@@ -464,6 +486,16 @@ reactor Robot(calibrationTime: time = 10 sec) {
     static char positionText[17];
     static char detailText[17];
 
+    // Why there is no pedestrian data right now (16 characters at most).
+    static inline const char* faultText(const RxDiagnostics* stats) {
+      if (stats->bytes == 0) return "NO UART BYTES";          // TX/GND wire, ESP32 power, or no radio data
+      if (stats->boots >= 3) return "ESP32 RESTARTING";       // weak 3V3 supply or loose power wire
+      if (stats->quietMs > 1000) {
+        return stats->good ? "ESP32 RX LOST" : "NO RADIO DATA"; // wire works; ESP32 has nothing to send
+      }
+      return stats->good ? "ESP32 RX LOST" : "GARBLED BYTES"; // loose GND/TX wire or wrong pin
+    }
+
     static inline void putHex(char* out, uint8_t byte) {
       const char* digits = "0123456789ABCDEF";
       out[0] = digits[byte >> 4];
@@ -546,7 +578,6 @@ reactor Robot(calibrationTime: time = 10 sec) {
 
   // Keep display data separate from collision prediction.
   state displayPeople: PeopleData
-  state displayEverReceived: bool = false
   state rxStats: RxDiagnostics
 
   state speedFactor: float = -1.0
@@ -555,9 +586,6 @@ reactor Robot(calibrationTime: time = 10 sec) {
 
   reaction(people) {=
     self->displayPeople = people->value;
-    if (people->value.known) {
-      self->displayEverReceived = true;
-    }
   =}
 
   reaction(diagnostics) {=
@@ -583,7 +611,7 @@ reactor Robot(calibrationTime: time = 10 sec) {
   initial mode STARTUP {
     timer endCalibration(calibrationTime)
     reaction(startup) -> display.line0, display.line1, display.line2, display.line3, motor.left_power, motor.right_power {=
-      lf_set(display.line0, "UART DEBUG V4");
+      lf_set(display.line0, "DRIVE MODE V5");
       lf_set(display.line1, "Sweep light/dark");
       lf_set(display.line2, BENCH_MOTORS_DISABLED ? "Motors disabled" : "Motors enabled");
       lf_set(display.line3, "Calibrating...");
@@ -660,13 +688,7 @@ reactor Robot(calibrationTime: time = 10 sec) {
         lf_set(display.line2, positionText);
         lf_set(display.line3, detailText);
       } else if (!self->displayPeople.known) {
-        if (stats.bytes == 0) {
-          lf_set(display.line2, "NO UART BYTES");
-        } else if (!self->displayEverReceived) {
-          lf_set(display.line2, "NO VALID PACKET");
-        } else {
-          lf_set(display.line2, "ESP32 RX LOST");
-        }
+        lf_set(display.line2, faultText(&stats));
         // Alternate error counters and specific parser failure details.
         if ((now / MSEC(1000)) % 2 == 0) {
           formatCounters(detailText, 'E', stats.rejected, 'D', stats.dropped);
