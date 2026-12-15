@@ -33,6 +33,7 @@ preamble {=
     #define X_BUFFER 0.1008f
     #define Y_BUFFER 0.1008f
     #define LANE_STOP_DISTANCE 0.25f // Longitudinal separation in meters
+    #define CAUTION_DISTANCE 1.0f // Longitudinal distance in meters; tune on test track
     #define CLEARANCE_TIME 3.0f // 3 seconds of no pedestrian for car to start again
     #define APPROACH_TIME 3.0f // threshold to begin slowdown
     #define COLLISION_HORIZON 3.0f // if the pedestrian enters in the next X seconds we stop
@@ -40,6 +41,8 @@ preamble {=
     // Pedestrian data from the receiver ESP32
     #define MAX_PEOPLE 18            // most that fit in one radio packet
     #define PEOPLE_TIMEOUT MSEC(500) // no message for this long: pedestrians unknown
+    #define ALLOW_NO_RADAR_AT_STARTUP false // Controlled bench tests only; false for radar-required operation
+    #define BENCH_MOTORS_DISABLED false // Keep wheels stationary while debugging UART. Set false only for controlled track tests.
 
     typedef struct {
       float x;
@@ -60,6 +63,22 @@ preamble {=
       int count;
       PedestrianData person[MAX_PEOPLE];
     } PeopleData;
+
+    typedef struct {
+      uint32_t bytes;
+      uint32_t dropped;
+      uint32_t good;
+      uint32_t rejected;
+      uint8_t lastByte;
+      int parserStep;
+      uint8_t errorStage;
+      uint8_t errorActual;
+      uint8_t errorExpected;
+      uint8_t captureCount;
+      uint8_t capture[40];
+      uint32_t boots;   // times the ESP32's power-on text ("ESP-ROM...") was seen
+      uint32_t quietMs; // time since the last byte arrived
+    } RxDiagnostics;
 
     static inline void advancePosition(Vector2D* position, Vector2D velocity, float seconds) {
       position->x += velocity.x * seconds;
@@ -128,13 +147,19 @@ reactor PeopleReceiver {
     static volatile uint8_t rxBuffer[RX_BUFFER_SIZE];
     static volatile uint32_t rxHead = 0; // written by the interrupt only
     static volatile uint32_t rxTail = 0; // written by the reaction only
+    static volatile uint32_t rxByteCount = 0;
+    static volatile uint32_t rxDropped = 0;
+    static uint8_t packetPayload[3 + 9 * MAX_PEOPLE];
 
     static void onPeopleRx(void) {
       while (uart_is_readable(PEOPLE_UART)) {
         uint8_t byte = (uint8_t)uart_getc(PEOPLE_UART);
+        rxByteCount++;
         if (rxHead - rxTail < RX_BUFFER_SIZE) { // if full, drop it: the check byte catches the gap
           rxBuffer[rxHead % RX_BUFFER_SIZE] = byte;
           rxHead++;
+        } else {
+          rxDropped++;
         }
       }
     }
@@ -145,17 +170,27 @@ reactor PeopleReceiver {
   =}
 
   output people: PeopleData
+  output diagnostics: RxDiagnostics
   timer poll(0, 10 msec)
 
   state step: int = 0
   state length: int = 0
   state got: int = 0
-  state payload: uint8_t[165] // 3 + 9 * MAX_PEOPLE
   state known: bool = false
   state lastMessage: int64_t = 0
+  state lastDiagnosticTime: int64_t = 0
+  state goodPackets: uint32_t = 0
+  state rejectedPackets: uint32_t = 0
+  state lastByte: uint8_t = 0
+  state trace: RxDiagnostics
+  state bootMatch: int = 0
+  state lastByteTime: int64_t = 0
+  state captureTime: int64_t = 0
 
   reaction(startup) {=
     uart_init(PEOPLE_UART, PEOPLE_BAUD);
+    uart_set_format(PEOPLE_UART, 8, 1, UART_PARITY_NONE);
+    uart_set_hw_flow(PEOPLE_UART, false, false);
     gpio_set_function(PEOPLE_RX_PIN, GPIO_FUNC_UART);
     gpio_pull_up(PEOPLE_RX_PIN); // keeps the line quiet if the wire comes off
     irq_set_exclusive_handler(PEOPLE_UART_IRQ, onPeopleRx);
@@ -163,35 +198,85 @@ reactor PeopleReceiver {
     uart_set_irq_enables(PEOPLE_UART, true, false);
   =}
 
-  reaction(poll) -> people {=
+  reaction(poll) -> people, diagnostics {=
     bool received = false;
+    int64_t now = lf_time_logical_elapsed();
+    // Take a fresh raw sample once the screen has had time to page through the last one.
+    if (now - self->captureTime > SEC(18)) {
+      self->captureTime = now;
+      self->trace.captureCount = 0;
+    }
     while (rxTail != rxHead) {
       uint8_t byte = rxBuffer[rxTail % RX_BUFFER_SIZE];
       rxTail++;
+      self->lastByte = byte;
+      self->lastByteTime = now;
+      // The ESP32 prints about 230 bytes of text on this wire whenever it powers on.
+      // It is not a packet, and the parser skips it; repeats mean it keeps restarting.
+      if (byte == (uint8_t)"ESP-ROM"[self->bootMatch]) {
+        if (++self->bootMatch == 7) {
+          self->trace.boots++;
+          self->bootMatch = 0;
+        }
+      } else {
+        self->bootMatch = (byte == 'E') ? 1 : 0;
+      }
+      if (self->trace.captureCount < sizeof(self->trace.capture)) {
+        self->trace.capture[self->trace.captureCount++] = byte;
+      }
       int restart = (byte == 0xA5) ? 1 : 0; // a bad byte may start the next message
       switch (self->step) {
         case 0: self->step = restart; break;
-        case 1: self->step = (byte == 0x5A) ? 2 : restart; break;
-        case 2: self->step = (byte == 0x01) ? 3 : restart; break;
+        case 1:
+          if (byte != 0x5A) {
+            self->rejectedPackets++;
+            self->trace.errorStage = 1;
+            self->trace.errorActual = byte;
+            self->trace.errorExpected = 0x5A;
+          }
+          self->step = (byte == 0x5A) ? 2 : restart;
+          break;
+        case 2:
+          if (byte != 0x01) {
+            self->rejectedPackets++;
+            self->trace.errorStage = 2;
+            self->trace.errorActual = byte;
+            self->trace.errorExpected = 0x01;
+          }
+          self->step = (byte == 0x01) ? 3 : restart;
+          break;
         case 3:
           self->length = byte;
           self->got = 0;
-          self->step = (byte >= 3 && byte <= sizeof(self->payload) && (byte - 3) % 9 == 0) ? 4 : restart;
+          self->step = (byte >= 3 && byte <= sizeof(packetPayload) && (byte - 3) % 9 == 0) ? 4 : restart;
+          if (self->step != 4) {
+            self->rejectedPackets++;
+            self->trace.errorStage = 3;
+            self->trace.errorActual = byte;
+            self->trace.errorExpected = 0; // length has several valid values
+          }
           break;
         case 4:
-          self->payload[self->got++] = byte;
+          packetPayload[self->got++] = byte;
           if (self->got == self->length) self->step = 5;
           break;
         default: {
           uint8_t check = 0;
-          for (int i = 0; i < self->length; i++) check ^= self->payload[i];
-          bool good = check == byte && 3 + 9 * self->payload[2] == self->length;
+          for (int i = 0; i < self->length; i++) check ^= packetPayload[i];
+          bool good = check == byte && 3 + 9 * packetPayload[2] == self->length;
           self->step = good ? 0 : restart;
-          if (!good) break;
+          if (!good) {
+            self->rejectedPackets++;
+            self->trace.errorStage = check != byte ? 5 : 6;
+            self->trace.errorActual = check != byte ? byte : self->length;
+            self->trace.errorExpected = check != byte ? check : (uint8_t)(3 + 9 * packetPayload[2]);
+            break;
+          }
+          self->goodPackets++;
 
-          PeopleData data = {.known = true, .count = self->payload[2]};
+          PeopleData data = {.known = true, .count = packetPayload[2]};
           for (int k = 0; k < data.count; k++) {
-            const uint8_t* entry = &self->payload[3 + 9 * k];
+            const uint8_t* entry = &packetPayload[3 + 9 * k];
             data.person[k].position.x = centiToUnit(&entry[1]);
             data.person[k].position.y = centiToUnit(&entry[3]);
             data.person[k].velocity.x = centiToUnit(&entry[5]);
@@ -203,7 +288,6 @@ reactor PeopleReceiver {
       }
     }
 
-    int64_t now = lf_time_logical_elapsed();
     if (received) {
       self->known = true;
       self->lastMessage = now;
@@ -211,6 +295,20 @@ reactor PeopleReceiver {
       self->known = false;
       PeopleData lost = {.known = false};
       lf_set(people, lost);
+    }
+
+    // Publish counters even if no valid packet has ever arrived.
+    if (now - self->lastDiagnosticTime >= MSEC(200)) {
+      self->lastDiagnosticTime = now;
+      RxDiagnostics stats = self->trace;
+      stats.bytes = rxByteCount;
+      stats.dropped = rxDropped;
+      stats.good = self->goodPackets;
+      stats.rejected = self->rejectedPackets;
+      stats.lastByte = self->lastByte;
+      stats.parserStep = self->step;
+      stats.quietMs = (uint32_t)((now - self->lastByteTime) / MSEC(1));
+      lf_set(diagnostics, stats);
     }
   =}
 }
@@ -287,6 +385,7 @@ reactor TrajectoryPredictor {
   output velocityFactor: float
 
   state lastPeople: PeopleData // known = false until the first message
+  state hasReceivedPeople: bool = false
   state peopleTime: int64_t = 0
   state previousVelocity: float = 0.0
   state collision: bool = false
@@ -294,6 +393,7 @@ reactor TrajectoryPredictor {
 
   reaction(people) {=
     if (people->value.known) {
+      self->hasReceivedPeople = true;
       self->lastPeople = people->value;
       self->peopleTime = lf_time_logical_elapsed();
     } else {
@@ -319,16 +419,17 @@ reactor TrajectoryPredictor {
       float personFactor = -1.0f;
       float distance = pedestrianPosition.x - vehiclePosition->value;
       float y = pedestrianPosition.y;
+      // Check predicted collisions at every distance, even for people already in the road.
+      shouldStop = predictedCollision(distance, velocity, pedestrianVelocity.x,
+                                      y, pedestrianVelocity.y);
+      if (self->collision && !shouldStop) {
+        shouldStop = predictedCollision(distance, self->previousVelocity, pedestrianVelocity.x,
+                                        y, pedestrianVelocity.y);
+      }
       if (fabsf(y) <= Y_BUFFER && distance >= -X_BUFFER) {
-        shouldStop = distance <= LANE_STOP_DISTANCE;
+        shouldStop = shouldStop || distance <= LANE_STOP_DISTANCE;
         personFactor = 1.0f; // The robot maps this to caution motor power.
       } else {
-        shouldStop = predictedCollision(distance, velocity, pedestrianVelocity.x,
-                                        y, pedestrianVelocity.y);
-        if (self->collision && !shouldStop) {
-          shouldStop = predictedCollision(distance, self->previousVelocity, pedestrianVelocity.x,
-                                          y, pedestrianVelocity.y);
-        }
         if (distance >= -X_BUFFER) {
           personFactor = 1.0f;
           // The radar sees both sides of the road, so people can approach from either.
@@ -338,13 +439,20 @@ reactor TrajectoryPredictor {
           }
         }
       }
+      // Outside the longitudinal caution range, this person does not restrict speed.
+      // A predicted collision still takes priority over the speed factor.
+      if (distance > CAUTION_DISTANCE) {
+        personFactor = -1.0f;
+      }
       if (personFactor >= 0.0f && (factor < 0.0f || personFactor < factor)) {
         factor = personFactor;
       }
     }
 
-    // No recent data: never go faster than caution, and don't start moving again.
-    if (!self->lastPeople.known) {
+    // Once communication is established, loss of data limits speed and prevents restart.
+    // Only the explicit bench-test setting allows normal driving before the first packet.
+    if (!self->lastPeople.known &&
+        (self->hasReceivedPeople || !ALLOW_NO_RADAR_AT_STARTUP)) {
       if (factor < 0.0f) factor = 1.0f;
       if (self->collision) shouldStop = true;
     }
@@ -372,8 +480,97 @@ reactor TrajectoryPredictor {
 
 // State machine and motor control: fourth step
 reactor Robot(calibrationTime: time = 10 sec) {
+  // Persistent buffers; format directly without printf/snprintf or LF array states.
+  preamble {=
+    static char counterText[17];
+    static char positionText[17];
+    static char detailText[17];
+
+    // Why there is no pedestrian data right now (16 characters at most).
+    static inline const char* faultText(const RxDiagnostics* stats) {
+      if (stats->bytes == 0) return "NO UART BYTES";          // TX/GND wire, ESP32 power, or no radio data
+      if (stats->boots >= 3) return "ESP32 RESTARTING";       // weak 3V3 supply or loose power wire
+      if (stats->quietMs > 1000) {
+        return stats->good ? "ESP32 RX LOST" : "NO RADIO DATA"; // wire works; ESP32 has nothing to send
+      }
+      return stats->good ? "ESP32 RX LOST" : "GARBLED BYTES"; // loose GND/TX wire or wrong pin
+    }
+
+    static inline void putHex(char* out, uint8_t byte) {
+      const char* digits = "0123456789ABCDEF";
+      out[0] = digits[byte >> 4];
+      out[1] = digits[byte & 15];
+    }
+
+    // Four bytes per row, preceded by a decimal byte offset.
+    static inline void formatHexRow(char* out, const RxDiagnostics* stats, unsigned offset) {
+      out[0] = (char)('0' + offset / 10u);
+      out[1] = (char)('0' + offset % 10u);
+      out[2] = ':';
+      unsigned pos = 3;
+      for (unsigned i = 0; i < 4 && offset + i < stats->captureCount; i++) {
+        out[pos++] = ' ';
+        putHex(out + pos, stats->capture[offset + i]);
+        pos += 2;
+      }
+      out[pos] = '\0';
+    }
+
+    static inline void formatError(char* out, const RxDiagnostics* stats) {
+      // R=last rejected stage; A=actual byte; X=expected byte; S=current stage.
+      out[0]='R'; out[1]=(char)('0'+stats->errorStage); out[2]=' ';
+      out[3]='A'; putHex(out+4,stats->errorActual); out[6]=' ';
+      out[7]='X'; putHex(out+8,stats->errorExpected); out[10]=' ';
+      out[11]='S'; out[12]=(char)('0'+stats->parserStep); out[13]='\0';
+    }
+
+    static inline void putFiveDigits(char* out, uint32_t value) {
+      value %= 100000u;
+      for (int i = 4; i >= 0; --i) {
+        out[i] = (char)('0' + value % 10u);
+        value /= 10u;
+      }
+    }
+
+    static inline void putSignedCenti(char* out, int32_t value) {
+      out[0] = value < 0 ? '-' : '+';
+      uint32_t magnitude = value < 0 ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
+      putFiveDigits(out + 1, magnitude);
+    }
+
+    static inline void formatCounters(char* out, char first, uint32_t a,
+                                      char second, uint32_t b) {
+      out[0] = first;
+      putFiveDigits(out + 1, a);
+      out[6] = ' ';
+      out[7] = second;
+      putFiveDigits(out + 8, b);
+      out[13] = '\0';
+    }
+
+    static inline void formatPosition(char* out, int32_t x, int32_t y) {
+      out[0] = 'X';
+      putSignedCenti(out + 1, x);
+      out[7] = ' ';
+      out[8] = 'Y';
+      putSignedCenti(out + 9, y);
+      out[15] = '\0';
+    }
+
+    // How far the person is ahead of the car along its line, in cm.
+    // Only people from 0.1 m behind to 1 m ahead (CAUTION_DISTANCE) slow the car.
+    static inline void formatAhead(char* out, int32_t ahead) {
+      const char* label = "AHEAD ";
+      for (int i = 0; i < 6; i++) out[i] = label[i];
+      putSignedCenti(out + 6, ahead);
+      out[12] = '\0';
+    }
+  =}
   input ready: bool
   input velocityFactor: float
+  input people: PeopleData // Raw decoded ESP32 packets, for display only
+  input diagnostics: RxDiagnostics
+  input vehiclePosition: float // for the display only
   output initialize: bool
 
   timer t(0, 20 msec)
@@ -381,10 +578,26 @@ reactor Robot(calibrationTime: time = 10 sec) {
   motor = new Motors()
   sensors = new Line()
 
-  state radarActivated: bool = false  // again temp for the way my test model is set up :P
+  // Keep display data separate from collision prediction.
+  state displayPeople: PeopleData
+  state rxStats: RxDiagnostics
+  state carPosition: float = 0.0
+
   state speedFactor: float = -1.0
   state currLeft: float = {= LEFT_POWER =}
   state currRight: float = {= RIGHT_POWER =}
+
+  reaction(people) {=
+    self->displayPeople = people->value;
+  =}
+
+  reaction(diagnostics) {=
+    self->rxStats = diagnostics->value;
+  =}
+
+  reaction(vehiclePosition) {=
+    self->carPosition = vehiclePosition->value;
+  =}
 
   reaction(t) -> sensors.trigger {=
     lf_set(sensors.trigger, true);
@@ -404,11 +617,13 @@ reactor Robot(calibrationTime: time = 10 sec) {
 
   initial mode STARTUP {
     timer endCalibration(calibrationTime)
-    reaction(startup) -> display.line0, display.line1, motor.leftPower, motor.rightPower {=
-      lf_set(display.line0, "CALBRATING!");
+    reaction(startup) -> display.line0, display.line1, display.line2, display.line3, motor.left_power, motor.right_power {=
+      lf_set(display.line0, "CAR MODULE V6");
       lf_set(display.line1, "Sweep light/dark");
-      lf_set(motor.leftPower, 0.0f);
-      lf_set(motor.rightPower, 0.0f);
+      lf_set(display.line2, BENCH_MOTORS_DISABLED ? "Motors disabled" : "Motors enabled");
+      lf_set(display.line3, "Calibrating...");
+      lf_set(motor.left_power, 0.0f);
+      lf_set(motor.right_power, 0.0f);
     =}
 
     reaction(endCalibration) -> sensors.calibrate, display.line1, reset(INITIALIZING) {=
@@ -424,39 +639,86 @@ reactor Robot(calibrationTime: time = 10 sec) {
       lf_set(initialize, true);
     =}
 
-    reaction(ready) -> reset(DRIVING), motor.leftPower, motor.rightPower {=
+    reaction(ready) -> reset(DRIVING), motor.left_power, motor.right_power {=
       if (ready->value) {
         lf_set_mode(DRIVING);
-        lf_set(motor.leftPower, self->currLeft);
-        lf_set(motor.rightPower, self->currRight);
+        lf_set(motor.left_power, BENCH_MOTORS_DISABLED ? 0.0f : self->currLeft);
+        lf_set(motor.right_power, BENCH_MOTORS_DISABLED ? 0.0f : self->currRight);
       }
     =}
   }
 
   mode DRIVING {
-    reaction(sensors.reflect) -> display.line0, motor.leftPower, motor.rightPower {=
+    timer screen(0, 200 msec)
+    reaction(sensors.reflect) -> motor.left_power, motor.right_power {=
       bool left = onBlack(sensors.reflect->value[0]);
       bool right = onBlack(sensors.reflect->value[4]);
 
       float scale = self->currLeft / LEFT_POWER;
       float correction = STEERING * scale * ((int)right - (int)left);
 
-      float leftPower = self->currLeft + correction;
-      float rightPower = self->currRight - correction;
+      float left_power = self->currLeft + correction;
+      float right_power = self->currRight - correction;
 
-      lf_set(motor.leftPower, leftPower);
-      lf_set(motor.rightPower, rightPower);
+      lf_set(motor.left_power, BENCH_MOTORS_DISABLED ? 0.0f : left_power);
+      lf_set(motor.right_power, BENCH_MOTORS_DISABLED ? 0.0f : right_power);
       // Print for Testing
       // printf("[MOTOR] t=%lldms Factor=%.3f L=%.5f R=%.5f " "Correction=%.5f Sensors=%d,%d\n",
       //   (long long)(lf_time_logical_elapsed() / MSEC(1)),
-      //   self->speedFactor, leftPower, rightPower, correction, (int)left, (int)right);
+      //   self->speedFactor, left_power, right_power, correction, (int)left, (int)right);
 
+    =}
+
+    // Refresh the entire display together, independent of line-sensor events.
+    reaction(screen) -> display.line0, display.line1, display.line2, display.line3 {=
       if (self->speedFactor == 0.0f) {
-        lf_set(display.line0, "STOPPED");
+        lf_set(display.line0, BENCH_MOTORS_DISABLED ? "TEST STOPPED" : "STOPPED");
       } else if (self->speedFactor < 0.0f) {
-        lf_set(display.line0, "DRIVING");
+        lf_set(display.line0, BENCH_MOTORS_DISABLED ? "TEST DRIVING" : "DRIVING");
       } else {
-        lf_set(display.line0, "CAUTION");
+        lf_set(display.line0, BENCH_MOTORS_DISABLED ? "TEST CAUTION" : "CAUTION");
+      }
+
+      int64_t now = lf_time_logical_elapsed();
+      RxDiagnostics stats = self->rxStats;
+      // B = raw UART bytes, P = valid packets, shown modulo 100000.
+      formatCounters(counterText, 'B', stats.bytes, 'P', stats.good);
+      lf_set(display.line1, counterText);
+
+      // Alternate status/error page with pages of the first 40 received bytes.
+      unsigned rawPages = (stats.captureCount + 7u) / 8u;
+      unsigned page = (unsigned)((now / SEC(3)) % (rawPages + 1u));
+      if (page != 0) {
+        unsigned offset = (page - 1u) * 8u;
+        formatHexRow(positionText, &stats, offset);
+        formatHexRow(detailText, &stats, offset + 4u);
+        lf_set(display.line2, positionText);
+        lf_set(display.line3, detailText);
+      } else if (!self->displayPeople.known) {
+        lf_set(display.line2, faultText(&stats));
+        // Alternate error counters and specific parser failure details.
+        if ((now / MSEC(1000)) % 2 == 0) {
+          formatCounters(detailText, 'E', stats.rejected, 'D', stats.dropped);
+        } else {
+          formatError(detailText, &stats);
+        }
+        lf_set(display.line3, detailText);
+      } else if (self->displayPeople.count == 0) {
+        lf_set(display.line2, "RX OK: 0 PEOPLE");
+        formatCounters(detailText, 'E', stats.rejected, 'D', stats.dropped);
+        lf_set(display.line3, detailText);
+      } else {
+        // Cycle through received pedestrians every two seconds.
+        int count = self->displayPeople.count;
+        int index = (int)((now / SEC(2)) % count);
+        PedestrianData person = self->displayPeople.person[index];
+        int32_t x = (int32_t)lroundf(person.position.x * 100.0f);
+        int32_t y = (int32_t)lroundf(person.position.y * 100.0f);
+        int32_t ahead = (int32_t)lroundf((person.position.x - self->carPosition) * 100.0f);
+        formatPosition(positionText, x, y);
+        formatAhead(detailText, ahead);
+        lf_set(display.line2, positionText);
+        lf_set(display.line3, detailText);
       }
     =}
   }
@@ -473,8 +735,11 @@ main reactor {
   tracker.ready -> robot.ready
 
   receiver.people -> predictor.people
+  receiver.people -> robot.people
+  receiver.diagnostics -> robot.diagnostics
 
   tracker.position -> predictor.vehiclePosition
+  tracker.position -> robot.vehiclePosition
   tracker.velocity -> predictor.vehicleVelocity
 
   predictor.velocityFactor -> robot.velocityFactor after 0
