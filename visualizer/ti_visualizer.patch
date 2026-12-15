@@ -1,6 +1,6 @@
 diff -ruN a/common/Common_Tabs/plot_3d.py b/common/Common_Tabs/plot_3d.py
---- a/common/Common_Tabs/plot_3d.py	2026-12-15 02:09:20.434033942 -0800
-+++ b/common/Common_Tabs/plot_3d.py	2026-12-15 02:09:20.471377694 -0800
+--- a/common/Common_Tabs/plot_3d.py	2026-12-15 02:52:09.464265313 -0800
++++ b/common/Common_Tabs/plot_3d.py	2026-12-15 02:52:09.497361143 -0800
 @@ -57,6 +57,9 @@
          # Create the background grid
          gz = gl.GLGridItem()
@@ -21,10 +21,109 @@ diff -ruN a/common/Common_Tabs/plot_3d.py b/common/Common_Tabs/plot_3d.py
  
          # Initialize other elements
          self.boundaryBoxViz = []
+diff -ruN a/common/Demo_Classes/people_tracking.py b/common/Demo_Classes/people_tracking.py
+--- a/common/Demo_Classes/people_tracking.py	2026-12-15 02:52:09.599833931 -0800
++++ b/common/Demo_Classes/people_tracking.py	2026-12-15 02:52:09.636807191 -0800
+@@ -395,6 +395,9 @@
+             else:
+                 tracks = None
+             
++            # cvp-radar change: each person's predicted path, the way the 3pi+ predicts it
++            import cvp_scene
++            cvp_scene.show_predictions(self.plot_3d, tracks, outputDict.get('numDetectedTracks', 0) if tracks is not None else 0)
+             if (self.plotComplete):
+                 self.plotStart = int(round(time.time()*1000))
+                 self.plot_3d_thread = updateQTTargetThread3D(self.cumulativeCloud, tracks, self.scatter, self.plot_3d, 0, self.ellipsoids, "", colorGradient=self.colorGradient, pointColorMode=self.pointColorMode.currentText(), trackColorMap=self.trackColorMap)
 diff -ruN a/common/gui_core.py b/common/gui_core.py
---- a/common/gui_core.py	2026-12-15 02:09:20.153646192 -0800
-+++ b/common/gui_core.py	2026-12-15 02:09:20.211371839 -0800
-@@ -1103,12 +1103,12 @@
+--- a/common/gui_core.py	2026-12-15 02:52:09.045235038 -0800
++++ b/common/gui_core.py	2026-12-15 02:52:09.083526134 -0800
+@@ -358,6 +358,10 @@
+         self.helpAction.triggered.connect(self.openUserGuide)
+ 
+         playbackMenu.addAction(self.playbackAction)
++        # cvp-radar change: open one of our recordings (.bin or a converted .json) in one step, also while replaying another
++        self.openRecordingAction = QAction("Open Recording...", self)
++        self.openRecordingAction.triggered.connect(self.openRecording)
++        playbackMenu.addAction(self.openRecordingAction)
+         fileMenu.addAction(self.logOutputAction)
+         helpMenu.addAction(self.helpAction)
+ 
+@@ -372,7 +376,20 @@
+     def loadForReplay(self, state):
+         if (state):
+             self.recordAction.setChecked(False)
+-            self.core.replayFile = QFileDialog.getOpenFileName(self, 'Open Replay JSON File', '.',"JSON Files (*.json)")
++            # cvp-radar change: the replay launcher passes the file, Cancel no longer crashes, and the
++            # recording's device and demo get selected first (TI left that as a TODO)
++            path = os.environ.pop("CVP_REPLAY", "") or QFileDialog.getOpenFileName(self, 'Open Replay JSON File', '.',"JSON Files (*.json)")[0]
++            if not path:
++                self.playbackAction.setChecked(False)
++                return
++            with open(path, 'r') as fp:
++                self.core.preloaded = json.load(fp)
++            if self.core.preloaded.get('device'):
++                self.deviceList.setCurrentText(self.core.preloaded['device'])
++            if self.core.preloaded.get('demo'):
++                self.demoList.setCurrentText(self.core.preloaded['demo'])
++            self.core.replayFile = (path, "")
++            self.setWindowTitle("Industrial Visualizer - " + os.path.basename(path))
+             self.core.replay = True
+             self.core.loadForReplay(True)
+ 
+@@ -405,6 +422,27 @@
+ 
+             self.replayBox.setVisible(False)
+ 
++    def openRecording(self):
++        # cvp-radar change: Playback > Open Recording...
++        import cvp_replay
++        start = cvp_replay.RECORDINGS if os.path.isdir(cvp_replay.RECORDINGS) else '.'
++        path = QFileDialog.getOpenFileName(self, 'Open a radar recording', start, "Radar recordings (*.bin *.json)")[0]
++        if not path:
++            return
++        self.core.playing = False                 # stops the one playing now
++        self.setCursor(Qt.WaitCursor)
++        try:
++            path = cvp_replay.cached_json(path)
++        except Exception as e:
++            self.unsetCursor()
++            QMessageBox.warning(self, "Radar replay", "Couldn't read the recording:\n%s" % e)
++            return
++        self.unsetCursor()
++        os.environ["CVP_REPLAY"] = path
++        self.playbackAction.setChecked(True)
++        self.loadForReplay(True)
++        self.setWindowTitle("Industrial Visualizer - " + os.path.basename(path))
++
+     def toggleSaveData(self):
+         if self.recordAction.isChecked():
+             self.core.parser.setSaveRadarBinary(True)
+@@ -609,9 +647,24 @@
+                 comText = comText.replace("COM", "")
+                 self.dataCom.setText(comText)
+ 
++        # cvp-radar change: no radar on this laptop's USB, so fill in the one on the Pi
++        if not self.cliCom.text() and not self.dataCom.text():
++            import cvp_scene
++            self.cliCom.setText(cvp_scene.PI_CLI)
++            self.dataCom.setText(cvp_scene.PI_DATA)
++        # cvp-radar change: the replay launcher passes its own addresses
++        if os.environ.get("CVP_CLI") and os.environ.get("CVP_DATA"):
++            self.cliCom.setText(os.environ["CVP_CLI"])
++            self.dataCom.setText(os.environ["CVP_DATA"])
++
+         self.core.isGUILaunched = 1
+         self.loadCachedData()
+ 
++        # cvp-radar change: started by cvp_replay.py, so open its recording right away
++        if os.environ.get("CVP_REPLAY"):
++            self.playbackAction.setChecked(True)
++            QTimer.singleShot(500, lambda: self.loadForReplay(True))
++
+     def initConfigPane(self):
+         self.configBox = QGroupBox("Configuration")
+         self.selectConfig = QPushButton("Select Configuration")
+@@ -1103,12 +1156,12 @@
          self.parseTimer.setSingleShot(False)
          self.parseTimer.timeout.connect(self.parseData)
          try:
@@ -42,9 +141,55 @@ diff -ruN a/common/gui_core.py b/common/gui_core.py
              if DEVICE_DEMO_DICT[self.device]["isxWRx843"] or DEVICE_DEMO_DICT[self.device]["isxWRLx844"]:  # If using x843 device
                  self.parser.connectComPorts(uart, data, BaudRatesManager.getInputBaudRate(), BaudRatesManager.getOutputBaudRate())
              else:  # If not x843 device then defer to x432 device
+@@ -1136,8 +1189,24 @@
+     def loadForReplay(self, state):
+         if (state):
+             self.cachedData.setCachedRecord = "True"
+-            with open(self.replayFile[0], 'r') as fp:
+-                self.data = json.load(fp)
++            # cvp-radar change: json gives plain lists, but the plots index these like numpy arrays
++            # (tracks[i, 1]), so turn them back into the shapes TI's parser makes
++            import numpy as np
++            if getattr(self, 'preloaded', None) is not None:
++                self.data, self.preloaded = self.preloaded, None
++            else:
++                with open(self.replayFile[0], 'r') as fp:
++                    self.data = json.load(fp)
++            columns = {'pointCloud': 7, 'trackData': 16, 'heightData': 3}
++            for frame in self.data['data']:
++                d = frame['frameData']
++                for key, value in list(d.items()):
++                    if isinstance(value, list):
++                        a = np.array(value, dtype=float)
++                        if a.size == 0 and key in columns:
++                            a = np.zeros((0, columns[key]))
++                        d[key] = a
++            self.replayFrameNum = 0
+             self.parseCfg("")
+             self.sl.setMinimum(0)
+             self.sl.setMaximum(len(self.data['data']) - 1)
+@@ -1150,12 +1219,17 @@
+ 
+     def replayData(self):
+         if (self.playing) :
++            # cvp-radar change: pressing Replay after the end starts over instead of crashing
++            if self.replayFrameNum >= len(self.data['data']):
++                self.replayFrameNum = 0
+             outputDict = self.data['data'][self.replayFrameNum]['frameData']
+             self.updateGraph(outputDict)
+             self.replayFrameNum += 1
+             self.sl.setValue(self.replayFrameNum)
+             if (self.replayFrameNum < len(self.data['data'])) :
+-                self.replayTimer.start(self.data['data'][self.replayFrameNum]['timestamp'] - self.data['data'][self.replayFrameNum-1]['timestamp'])
++                self.replayTimer.start(int(self.data['data'][self.replayFrameNum]['timestamp'] - self.data['data'][self.replayFrameNum-1]['timestamp']))
++            else:
++                self.playing = False      # cvp-radar change: at the end, so the button can start it again
+ 
+     def sliderValueChange(self):
+         self.replayFrameNum = self.sl.value()
 diff -ruN a/common/gui_parser.py b/common/gui_parser.py
---- a/common/gui_parser.py	2026-12-15 02:09:20.247108776 -0800
-+++ b/common/gui_parser.py	2026-12-15 02:09:20.283681091 -0800
+--- a/common/gui_parser.py	2026-12-15 02:52:09.184911796 -0800
++++ b/common/gui_parser.py	2026-12-15 02:52:09.217776916 -0800
 @@ -285,8 +285,9 @@
      # Connect to com ports
      # Call this function to connect to the comport. This takes arguments self (intrinsic), cliCom, and dataCom. No return, but sets internal variables in the parser object.
@@ -58,8 +203,8 @@ diff -ruN a/common/gui_parser.py b/common/gui_parser.py
          log.info('Connected')
          
 diff -ruN a/common/gui_threads.py b/common/gui_threads.py
---- a/common/gui_threads.py	2026-12-15 02:09:20.320253406 -0800
-+++ b/common/gui_threads.py	2026-12-15 02:09:20.352762130 -0800
+--- a/common/gui_threads.py	2026-12-15 02:52:09.328696695 -0800
++++ b/common/gui_threads.py	2026-12-15 02:52:09.363178540 -0800
 @@ -153,7 +153,9 @@
                  self.ellipsoids.append(mesh)
  
