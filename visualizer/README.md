@@ -48,13 +48,18 @@ Playback > Open Recording..., pick a `.bin` (or an already converted `.json`), t
 
 ## Predicted paths
 
-The same prediction as `TrajectoryTest/TrajectoryCARModule.lf` on the 3pi+: each person keeps their current velocity for the next 3 s (`COLLISION_HORIZON`), and the robot's path is the line plus or minus 10 cm (`Y_BUFFER`, the red dashed lines on the road).
+The same rules as `TrajectoryTest/TrajectoryTest_V13.lf` on the 3pi+. Each person keeps their current velocity for the next 3 s, and the road has two zones on each side (the dashed lines):
 
-- red, with a cross where they step in: the person is in the robot's path within 3 s. The robot stops if it reaches that spot then.
-- orange: heading for the line. The robot slows down for them when they're within 1 m ahead of it.
-- grey: moving away from the line
+- stop zone (red): the road plus 4 in, 0.165 m from the center line
+- caution zone (orange): the road plus 20 in, 0.572 m from the center line
+
+Each path is colored by what the robot does about that person:
+
+- red, with a cross where they step into the stop zone: they're in it, or walking into it within 3 s. The robot slows down more the closer they get, then stops.
+- orange: in the caution zone, not walking into the stop zone within 3 s. The robot drives at caution speed.
+- grey: the robot ignores them
 - ticks at 1, 2 and 3 s
 
-The recordings don't have the car in them, so a replay can't show whether the robot actually stopped, only what it was predicting about the people.
+The zones only count for people from just behind the robot to 1 m ahead of it. The recordings don't have the car in them, so the colors show what the robot does once it's near that person, and a replay can't show whether it actually stopped. The robot also stops when no radar data reaches it for 1 s, which the plot can't show.
 
 The 3D plot is in the radar's frame (x to its right, y ahead of it, z up from the floor). What goes to the robot is in the road frame instead, see `../communication/PI_LINK_FORMAT.md`.
